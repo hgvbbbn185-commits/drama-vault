@@ -13,25 +13,25 @@ import {
   saveDataset,
   saveGitHubConfig,
   savePrefs,
-} from './storage.js?v=300';
+} from './storage.js?v=301';
 import {
   isGitHubConfigured,
   mergeDatasets,
   syncWithGitHub,
   verifyRepository,
-} from './sync.js?v=300';
+} from './sync.js?v=301';
 import {
   enrichSearchResult,
   resolveReliablePoster,
   searchShowsOnline,
-} from './search.js?v=300';
+} from './search.js?v=301';
 import {
   buildSpectrumModel,
   exportMovieTicketPng,
   exportNativeOrWebFile,
   exportSpectrumWallPng,
   generateBarcodeSvg,
-} from './canvas.js?v=300';
+} from './canvas.js?v=301';
 
 const CAT_LABELS = {
   movie: '电影',
@@ -1494,7 +1494,7 @@ async function handleOnlineSearch() {
   const listEl = $('online-search-results');
   const btn = $('btn-online-search');
 
-  statusEl.textContent = '正在检索封面与简介…';
+  statusEl.textContent = '正在检索中文影视与海报…';
   statusEl.classList.remove('hidden');
   listEl.classList.add('hidden');
   btn.disabled = true;

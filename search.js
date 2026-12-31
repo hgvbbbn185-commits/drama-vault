@@ -1,12 +1,19 @@
-// Multi-engine online search + Bulletproof Poster Resolver & Native CapacitorHttp Caching
-// Focuses strictly on fast metadata + guaranteed-loadable posters (no plot summary scraping).
+// Multi-engine Chinese-first online search + Bulletproof Poster Resolver & Native CapacitorHttp Caching
+// Engines:
+// 1. iQIYI mobile suggest (China direct CDN, movies/TV/anime/cartoons, massive rate limit)
+// 2. Maoyan mobile search (China direct CDN, Chinese & global cinema movies + web dramas)
+// 3. Bangumi v0 + automatic legacy fallback (Anime, Donghua, Cartoons, Asian movies & dramas)
+// 4. Apple iTunes Chinese catalog (HK + TW parallel, China direct, APK + Web JSONP)
+// 5. Douban suggest (bonus domestic source when unthrottled)
+// 6. TVMaze (international English TV fallback, never cuts off Chinese sources)
+// 7. Optional TMDB (user API key)
 
-import { compressDataUrlImage } from './storage.js?v=300';
+import { compressDataUrlImage } from './storage.js?v=301';
 
 const BGM_API = 'https://api.bgm.tv';
 const TMDB_API = 'https://api.themoviedb.org/3';
 const TMDB_IMG = 'https://image.tmdb.org/t/p/w500';
-const NATIVE_UA = 'DramaVault/2.2 (Android)';
+const NATIVE_UA = 'DramaVault/3.0 (Android)';
 const MOBILE_UA =
   'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36';
 
@@ -102,7 +109,10 @@ function fetchJsonp(url, timeoutMs = 6500) {
 
 function extractYear(dateStr) {
   const m = String(dateStr || '').match(/\d{4}/);
-  return m ? m[0] : '';
+  if (!m) return '';
+  const y = parseInt(m[0], 10);
+  if (y < 1900 || y > 2035) return '';
+  return String(y);
 }
 
 function extractInfoboxField(infobox = [], regex) {
@@ -124,11 +134,19 @@ function parseMinutes(str) {
   return m ? parseInt(m[1], 10) : 0;
 }
 
+function toHttpsUrl(u) {
+  const s = String(u || '').trim();
+  if (!s) return '';
+  if (s.startsWith('//')) return `https:${s}`;
+  if (s.startsWith('http://')) return `https://${s.slice(7)}`;
+  return s;
+}
+
 function guessCategoryFromBangumi(subject, hint) {
   if (hint === 'movie') return 'movie';
   const tags = (subject.tags || []).map((t) => (typeof t === 'string' ? t : t.name || ''));
   const combined = `${tags.join(' ')} ${subject.name || ''} ${subject.name_cn || ''}`;
-  const eps = Number(subject.total_episodes || subject.eps || 0);
+  const eps = Number(subject.total_episodes || subject.eps || subject.eps_count || 0);
 
   if (
     /(剧场版|电影|Movie|Film|动画电影)/i.test(combined) ||
@@ -146,39 +164,53 @@ function guessCategoryFromBangumi(subject, hint) {
 }
 
 // ==================== BULLETPROOF POSTER RESOLVER & NATIVE CACHING ====================
-
-/**
- * Derive fallback URL variants for known CDNs (Douban l/m/s_ratio_poster, Apple 600x900/400x600/100x100, Bangumi l/c/m).
- */
 export function derivePosterVariants(url) {
-  const s = String(url || '').trim();
-  if (!s) return [];
-  if (s.startsWith('data:image/')) return [s];
+  const raw = String(url || '').trim();
+  if (!raw) return [];
+  if (raw.startsWith('data:image/')) return [raw];
 
-  const out = [s];
-  if (/doubanio\.com/i.test(s)) {
-    if (s.includes('/s_ratio_poster/')) {
-      out.unshift(s.replace('/s_ratio_poster/', '/l_ratio_poster/'));
-      out.splice(1, 0, s.replace('/s_ratio_poster/', '/m_ratio_poster/'));
-    } else if (s.includes('/m_ratio_poster/')) {
-      out.unshift(s.replace('/m_ratio_poster/', '/l_ratio_poster/'));
-      out.push(s.replace('/m_ratio_poster/', '/s_ratio_poster/'));
-    } else if (s.includes('/l_ratio_poster/')) {
-      out.push(s.replace('/l_ratio_poster/', '/m_ratio_poster/'));
-      out.push(s.replace('/l_ratio_poster/', '/s_ratio_poster/'));
+  const httpsUrl = toHttpsUrl(raw);
+  const out = [];
+
+  // Maoyan / Meituan CDN placeholders: replace /w.h/ with crisp vertical dimensions & clean path
+  if (/pipi\.cn|meituan\.net|maoyan\.com/i.test(httpsUrl)) {
+    if (httpsUrl.includes('/w.h/')) {
+      out.push(httpsUrl.replace('/w.h/', '/'));
+      out.push(httpsUrl.replace('/w.h/', '/360.540/'));
+    } else if (httpsUrl.includes('w.h')) {
+      out.push(httpsUrl.replace('w.h', '360.540'));
     }
-    // Also add .jpg variant if .webp
-    const extras = [];
-    for (const u of out) {
-      if (u.endsWith('.webp')) extras.push(u.slice(0, -5) + '.jpg');
+    out.push(httpsUrl);
+  } else if (/doubanio\.com/i.test(httpsUrl)) {
+    if (httpsUrl.includes('/s_ratio_poster/')) {
+      out.push(httpsUrl.replace('/s_ratio_poster/', '/l_ratio_poster/'));
+      out.push(httpsUrl.replace('/s_ratio_poster/', '/m_ratio_poster/'));
+    } else if (httpsUrl.includes('/m_ratio_poster/')) {
+      out.push(httpsUrl.replace('/m_ratio_poster/', '/l_ratio_poster/'));
+      out.push(httpsUrl.replace('/m_ratio_poster/', '/s_ratio_poster/'));
+    } else if (httpsUrl.includes('/l_ratio_poster/')) {
+      out.push(httpsUrl);
+      out.push(httpsUrl.replace('/l_ratio_poster/', '/m_ratio_poster/'));
+      out.push(httpsUrl.replace('/l_ratio_poster/', '/s_ratio_poster/'));
     }
-    out.push(...extras);
-  } else if (/mzstatic\.com/i.test(s)) {
-    out.push(s.replace(/\d+x\d+bb\./i, '400x600bb.'));
-    out.push(s.replace(/\d+x\d+bb\./i, '200x300bb.'));
-  } else if (/lain\.bgm\.tv\/pic\/cover\//i.test(s)) {
-    out.push(s.replace('/pic/cover/l/', '/pic/cover/c/'));
-    out.push(s.replace('/pic/cover/l/', '/pic/cover/m/'));
+    out.push(httpsUrl);
+    for (const u of [...out]) {
+      if (u.endsWith('.webp')) out.push(u.slice(0, -5) + '.jpg');
+    }
+  } else if (/iqiyipic\.com|qiyipic\.com/i.test(httpsUrl)) {
+    out.push(httpsUrl);
+    if (raw.startsWith('http://')) out.push(raw);
+  } else if (/mzstatic\.com/i.test(httpsUrl)) {
+    out.push(httpsUrl);
+    out.push(httpsUrl.replace(/\d+x\d+bb\./i, '400x600bb.'));
+    out.push(httpsUrl.replace(/\d+x\d+bb\./i, '200x300bb.'));
+  } else if (/lain\.bgm\.tv\/pic\/cover\//i.test(httpsUrl)) {
+    out.push(httpsUrl);
+    out.push(httpsUrl.replace('/pic/cover/l/', '/pic/cover/c/'));
+    out.push(httpsUrl.replace('/pic/cover/l/', '/pic/cover/m/'));
+  } else {
+    out.push(httpsUrl);
+    if (raw !== httpsUrl) out.push(raw);
   }
 
   return [...new Set(out.filter(Boolean))];
@@ -194,6 +226,12 @@ function buildNativeImageHeaderAttempts(url) {
   if (/bgm\.tv/i.test(url)) {
     return [
       { 'User-Agent': NATIVE_UA, Referer: 'https://bgm.tv/', Accept: 'image/*,*/*;q=0.8' },
+      { 'User-Agent': MOBILE_UA, Accept: 'image/*,*/*;q=0.8' },
+    ];
+  }
+  if (/iqiyipic\.com|qiyipic\.com/i.test(url)) {
+    return [
+      { 'User-Agent': MOBILE_UA, Referer: 'https://www.iqiyi.com/', Accept: 'image/*,*/*;q=0.8' },
       { 'User-Agent': MOBILE_UA, Accept: 'image/*,*/*;q=0.8' },
     ];
   }
@@ -232,7 +270,6 @@ async function nativeDownloadPosterBase64(url) {
         const cleanB64 = res.data.replace(/[\r\n\s]+/g, '');
         const mime = detectMimeFromHeaders(res.headers, url);
         const rawDataUrl = `data:${mime};base64,${cleanB64}`;
-        // Compress & verify it decodes as a real image (guards against HTML error pages!)
         const compressed = await compressDataUrlImage(rawDataUrl, 360, 540, 0.76);
         return compressed;
       }
@@ -276,12 +313,6 @@ function testWebImageLoads(url, timeoutMs = 6000) {
   });
 }
 
-/**
- * Resolves a list of candidate poster URLs into a guaranteed-loadable poster:
- * - Inside Android APK: downloads natively via CapacitorHttp (zero hotlink/CORS issues),
- *   compresses into a ~30KB local JPEG Data URL (100% offline-proof forever!), and extracts true colors.
- * - On Web browser: probes each candidate URL with no-referrer until one loads cleanly.
- */
 export async function resolveReliablePoster(urls) {
   const flat = [];
   for (const u of Array.isArray(urls) ? urls : [urls]) {
@@ -289,12 +320,10 @@ export async function resolveReliablePoster(urls) {
   }
   const unique = [...new Set(flat.filter(Boolean))];
   if (unique.length === 0) return { poster: '', colors: null, cached: false, ok: false };
-
   if (unique[0].startsWith('data:image/')) {
     return { poster: unique[0], colors: null, cached: true, ok: true };
   }
 
-  // Native Android APK path: download & bake locally via CapacitorHttp so it NEVER breaks
   if (getNativeHttpPlugin()) {
     for (const candidateUrl of unique) {
       const result = await nativeDownloadPosterBase64(candidateUrl);
@@ -304,18 +333,121 @@ export async function resolveReliablePoster(urls) {
     }
   }
 
-  // Web browser path (or native fallback): verify which URL actually loads cleanly
   for (const candidateUrl of unique) {
     const ok = await testWebImageLoads(candidateUrl, 5500);
-    if (ok) {
-      return { poster: candidateUrl, colors: null, cached: false, ok: true };
-    }
+    if (ok) return { poster: candidateUrl, colors: null, cached: false, ok: true };
   }
 
   return { poster: unique[0], colors: null, cached: false, ok: false };
 }
 
-// ==================== ENGINE 1: 豆瓣公开搜索 (Native Android APK, China Direct) ====================
+// ==================== ENGINE 1: 爱奇艺移动端影视检索 (China 5G Direct, Massive Rate Limit) ====================
+async function searchIqiyi(keyword, categoryHint) {
+  if (!isNativeApp()) return [];
+  const url = `https://suggest.video.iqiyi.com/?if=mobile&key=${encodeURIComponent(keyword)}`;
+  const json = await fetchJsonText(
+    url,
+    {
+      headers: {
+        'User-Agent': MOBILE_UA,
+        Accept: 'application/json',
+      },
+    },
+    6000
+  );
+
+  const list = Array.isArray(json?.data) ? json.data : [];
+  const out = [];
+  for (const d of list) {
+    if (!d || !d.name) continue;
+    const rawPoster = String(d.picture_url || d.presentation_element?.picture_url || '').trim();
+    const hasCatalogId = Number(d.aid) > 0;
+    // Skip empty autocomplete text stubs that have neither an album ID nor a poster
+    if (!hasCatalogId && !rawPoster) continue;
+
+    const cid = Number(d.cid) || 0;
+    if (cid === 7 || cid === 10 || cid === 25 || cid === 27) continue;
+    let cat = 'movie';
+    if (cid === 1 || cid === 16 || d.cname === '电影' || d.cname === '网络电影') cat = 'movie';
+    else if (cid === 2 || d.cname === '电视剧') cat = 'tv';
+    else if (cid === 4 || d.cname === '动漫') cat = 'anime';
+    else if (cid === 15 || d.cname === '儿童') cat = 'cartoon';
+    else if (categoryHint !== 'all') cat = categoryHint;
+
+    const posterCandidates = derivePosterVariants(rawPoster);
+    const durMins = d.duration ? Math.round(Number(d.duration) / 60) : 0;
+    out.push({
+      source: 'iqiyi',
+      sourceLabel: '爱奇艺',
+      sourceId: `iqiyi:${d.aid || d.name}`,
+      rawId: String(d.aid || ''),
+      title: String(d.name).trim(),
+      originalTitle: '',
+      category: cat,
+      poster: posterCandidates[0] || '',
+      posterCandidates,
+      year: extractYear(d.year),
+      region: String(d.region || '').trim(),
+      totalEp: cat === 'movie' ? 1 : 0,
+      runtime: durMins > 5 && durMins < 400 ? durMins : cat === 'movie' ? 115 : cat === 'tv' ? 45 : 24,
+      tags: d.cname ? [String(d.cname).trim()] : [],
+    });
+  }
+  return out.slice(0, 10);
+}
+
+// ==================== ENGINE 2: 猫眼公开影视检索 (China 5G Direct, Movies & Dramas) ====================
+async function searchMaoyan(keyword, categoryHint) {
+  if (!isNativeApp()) return [];
+  const url = `https://m.maoyan.com/ajax/search?kw=${encodeURIComponent(keyword)}&cityId=1&stype=-1`;
+  const json = await fetchJsonText(
+    url,
+    {
+      headers: {
+        'User-Agent': MOBILE_UA,
+        Referer: 'https://m.maoyan.com/',
+        Accept: 'application/json',
+      },
+    },
+    6000
+  );
+
+  const list = Array.isArray(json?.movies?.list) ? json.movies.list : [];
+  return list
+    .filter((m) => m && m.nm)
+    .slice(0, 10)
+    .map((m) => {
+      const catText = String(m.cat || '').trim();
+      const tags = catText
+        ? catText.split(/[,，/\s]+/).map((t) => t.trim()).filter(Boolean).slice(0, 4)
+        : [];
+      const isAnim = /动画|动漫/.test(catText);
+      const isSeries = Number(m.type) === 2 || /网剧|电视剧|剧集/.test(`${m.nm} ${m.pubDesc || ''}`);
+      let cat = isSeries ? 'tv' : 'movie';
+      if (isAnim && isSeries) cat = categoryHint === 'cartoon' ? 'cartoon' : 'anime';
+      else if (categoryHint === 'tv' && isSeries) cat = 'tv';
+
+      const posterCandidates = derivePosterVariants(m.img || '');
+      return {
+        source: 'maoyan',
+        sourceLabel: '猫眼',
+        sourceId: `maoyan:${m.id || m.nm}`,
+        rawId: String(m.id || ''),
+        title: String(m.nm).trim(),
+        originalTitle: m.enm && m.enm !== m.nm ? String(m.enm).trim() : '',
+        category: cat,
+        poster: posterCandidates[0] || '',
+        posterCandidates,
+        year: extractYear(m.rt || m.pubDesc),
+        region: '',
+        totalEp: cat === 'movie' ? 1 : 0,
+        runtime: Number(m.dur) > 5 ? Number(m.dur) : cat === 'movie' ? 115 : 45,
+        tags,
+      };
+    });
+}
+
+// ==================== ENGINE 3: 豆瓣公开检索 (Bonus China Direct when unthrottled) ====================
 async function searchDouban(keyword, categoryHint) {
   if (!isNativeApp()) return [];
   const url = `https://movie.douban.com/j/subject_suggest?q=${encodeURIComponent(keyword)}`;
@@ -328,37 +460,30 @@ async function searchDouban(keyword, categoryHint) {
         Accept: 'application/json',
       },
     },
-    6000
+    5500
   );
 
   if (!Array.isArray(data)) return [];
-
   return data
     .filter((d) => d && d.id && d.title)
     .slice(0, 10)
     .map((d) => {
       const epCount = parseInt(d.episode, 10) || 0;
       let cat = epCount > 1 ? 'tv' : 'movie';
-      if (categoryHint === 'anime' || categoryHint === 'cartoon') {
-        cat = categoryHint;
-      } else if (categoryHint === 'movie' && epCount <= 1) {
-        cat = 'movie';
-      } else if (categoryHint === 'tv' && epCount > 0) {
-        cat = 'tv';
-      }
+      if (categoryHint === 'anime' || categoryHint === 'cartoon') cat = categoryHint;
+      else if (categoryHint === 'movie' && epCount <= 1) cat = 'movie';
+      else if (categoryHint === 'tv' && epCount > 0) cat = 'tv';
 
-      const rawImg = String(d.img || '').trim();
-      const posterCandidates = derivePosterVariants(rawImg);
+      const posterCandidates = derivePosterVariants(d.img || '');
       return {
         source: 'douban',
         sourceLabel: '豆瓣',
         sourceId: `douban:${d.id}`,
         rawId: String(d.id),
         title: String(d.title || '').trim(),
-        originalTitle:
-          d.sub_title && d.sub_title !== d.title ? String(d.sub_title).trim() : '',
+        originalTitle: d.sub_title && d.sub_title !== d.title ? String(d.sub_title).trim() : '',
         category: cat,
-        poster: posterCandidates[0] || rawImg,
+        poster: posterCandidates[0] || '',
         posterCandidates,
         year: extractYear(d.year),
         region: '',
@@ -369,7 +494,7 @@ async function searchDouban(keyword, categoryHint) {
     });
 }
 
-// ==================== ENGINE 2: Apple iTunes 中文影视库 (China Direct, APK + Web) ====================
+// ==================== ENGINE 4: Apple iTunes 中文影视库 (HK + TW parallel resilient) ====================
 async function queryItunesCountry(keyword, country, media, entity) {
   const url = `https://itunes.apple.com/search?term=${encodeURIComponent(keyword)}&country=${country}&media=${media}&entity=${entity}&lang=zh_cn&limit=8`;
   if (isNativeApp()) {
@@ -379,22 +504,22 @@ async function queryItunesCountry(keyword, country, media, entity) {
 }
 
 async function searchItunes(keyword, categoryHint) {
+  const tasks =
+    categoryHint === 'tv' || categoryHint === 'anime' || categoryHint === 'cartoon'
+      ? [
+          queryItunesCountry(keyword, 'hk', 'movie', 'movie').catch(() => null),
+          queryItunesCountry(keyword, 'tw', 'movie', 'movie').catch(() => null),
+          queryItunesCountry(keyword, 'us', 'tvShow', 'tvSeason').catch(() => null),
+        ]
+      : [
+          queryItunesCountry(keyword, 'hk', 'movie', 'movie').catch(() => null),
+          queryItunesCountry(keyword, 'tw', 'movie', 'movie').catch(() => null),
+        ];
+
+  const responses = await Promise.all(tasks);
   const rawList = [];
-  if (categoryHint === 'tv' || categoryHint === 'anime' || categoryHint === 'cartoon') {
-    const [hkRes, usRes] = await Promise.all([
-      queryItunesCountry(keyword, 'hk', 'movie', 'movie').catch(() => null),
-      queryItunesCountry(keyword, 'us', 'tvShow', 'tvSeason').catch(() => null),
-    ]);
-    if (hkRes && Array.isArray(hkRes.results)) rawList.push(...hkRes.results);
-    if (usRes && Array.isArray(usRes.results)) rawList.push(...usRes.results);
-  } else {
-    // Query HK first to halve Apple API rate-limit pressure; only query TW if <3 hits
-    const hkRes = await queryItunesCountry(keyword, 'hk', 'movie', 'movie');
-    if (hkRes && Array.isArray(hkRes.results)) rawList.push(...hkRes.results);
-    if (rawList.length < 3) {
-      const twRes = await queryItunesCountry(keyword, 'tw', 'movie', 'movie').catch(() => null);
-      if (twRes && Array.isArray(twRes.results)) rawList.push(...twRes.results);
-    }
+  for (const res of responses) {
+    if (res && Array.isArray(res.results)) rawList.push(...res.results);
   }
 
   const out = [];
@@ -416,8 +541,8 @@ async function searchItunes(keyword, categoryHint) {
     if (categoryHint === 'movie') cat = 'movie';
 
     const rawArt = String(r.artworkUrl100 || r.artworkUrl60 || '');
-    const hdPoster = rawArt ? rawArt.replace(/\d+x\d+bb\./i, '600x900bb.') : '';
-    const posterCandidates = [...new Set([hdPoster, rawArt].filter(Boolean))];
+    const hdPoster = rawArt ? toHttpsUrl(rawArt.replace(/\d+x\d+bb\./i, '600x900bb.')) : '';
+    const posterCandidates = [...new Set([hdPoster, toHttpsUrl(rawArt)].filter(Boolean))];
     const mins = r.trackTimeMillis ? Math.round(Number(r.trackTimeMillis) / 60000) : 0;
 
     out.push({
@@ -440,7 +565,7 @@ async function searchItunes(keyword, categoryHint) {
   return out.slice(0, 10);
 }
 
-// ==================== ENGINE 3: Bangumi (Anime / Donghua / Cartoons / Asian TV) ====================
+// ==================== ENGINE 5: Bangumi (v0 + automatic legacy fallback on empty!) ====================
 async function searchBangumiV0(keyword, categoryHint) {
   const types =
     categoryHint === 'tv'
@@ -449,22 +574,12 @@ async function searchBangumiV0(keyword, categoryHint) {
         ? [2]
         : [2, 6];
 
-  const headers = {
-    'Content-Type': 'application/json',
-    Accept: 'application/json',
-  };
+  const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
   if (isNativeApp()) headers['User-Agent'] = NATIVE_UA;
 
   const json = await fetchJsonText(
     `${BGM_API}/v0/search/subjects?limit=12`,
-    {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        keyword,
-        filter: { type: types },
-      }),
-    },
+    { method: 'POST', headers, body: JSON.stringify({ keyword, filter: { type: types } }) },
     6500
   );
 
@@ -473,17 +588,12 @@ async function searchBangumiV0(keyword, categoryHint) {
     const title = (s.name_cn || s.name || '').trim();
     const originalTitle = s.name_cn && s.name && s.name !== s.name_cn ? s.name.trim() : '';
     const tags = Array.isArray(s.tags)
-      ? s.tags
-          .slice(0, 5)
-          .map((t) => (typeof t === 'string' ? t : t.name))
-          .filter(Boolean)
+      ? s.tags.slice(0, 5).map((t) => (typeof t === 'string' ? t : t.name)).filter(Boolean)
       : [];
     const cat = guessCategoryFromBangumi(s, categoryHint);
-    const posterCandidates = [
-      s.images?.large,
-      s.images?.common,
-      s.images?.medium,
-    ].filter(Boolean);
+    const posterCandidates = [s.images?.large, s.images?.common, s.images?.medium]
+      .map(toHttpsUrl)
+      .filter(Boolean);
     return {
       source: 'bangumi',
       sourceLabel: 'Bangumi',
@@ -510,7 +620,7 @@ async function searchBangumiLegacy(keyword, categoryHint) {
       : categoryHint === 'anime' || categoryHint === 'cartoon'
         ? '&type=2'
         : '';
-  const url = `${BGM_API}/search/subject/${encodeURIComponent(keyword)}?responseGroup=large&max_results=10${typeParam}`;
+  const url = `${BGM_API}/search/subject/${encodeURIComponent(keyword)}?responseGroup=large&max_results=12${typeParam}`;
   const headers = { Accept: 'application/json' };
   if (isNativeApp()) headers['User-Agent'] = NATIVE_UA;
 
@@ -522,11 +632,9 @@ async function searchBangumiLegacy(keyword, categoryHint) {
       const title = (s.name_cn || s.name || '').trim();
       const originalTitle = s.name_cn && s.name && s.name !== s.name_cn ? s.name.trim() : '';
       const cat = guessCategoryFromBangumi(s, categoryHint);
-      const posterCandidates = [
-        s.images?.large,
-        s.images?.common,
-        s.images?.medium,
-      ].filter(Boolean);
+      const posterCandidates = [s.images?.large, s.images?.common, s.images?.medium]
+        .map(toHttpsUrl)
+        .filter(Boolean);
       return {
         source: 'bangumi',
         sourceLabel: 'Bangumi',
@@ -546,7 +654,26 @@ async function searchBangumiLegacy(keyword, categoryHint) {
     });
 }
 
-// ==================== ENGINE 4: TVMaze (International Series Fallback) ====================
+async function searchBangumiCombined(keyword, categoryHint) {
+  let v0 = [];
+  try {
+    v0 = await searchBangumiV0(keyword, categoryHint);
+  } catch {
+    // fall through to legacy
+  }
+  const kwLower = keyword.toLowerCase();
+  const hasGoodMatch = v0.some((x) => (x.title || '').toLowerCase().includes(kwLower));
+  if (v0.length >= 3 && hasGoodMatch) return v0;
+  try {
+    const legacy = await searchBangumiLegacy(keyword, categoryHint);
+    const seen = new Set(v0.map((x) => x.sourceId));
+    return [...v0, ...legacy.filter((x) => !seen.has(x.sourceId))];
+  } catch {
+    return v0;
+  }
+}
+
+// ==================== ENGINE 6: TVMaze (International Series Fallback) ====================
 async function searchTvMaze(keyword, categoryHint) {
   if (categoryHint === 'movie') return [];
   const url = `https://api.tvmaze.com/search/shows?q=${encodeURIComponent(keyword)}`;
@@ -557,7 +684,7 @@ async function searchTvMaze(keyword, categoryHint) {
     const isAnim = show.type === 'Animation' || genres.includes('Anime');
     let cat = 'tv';
     if (isAnim) cat = show.language === 'Japanese' ? 'anime' : 'cartoon';
-    const posterCandidates = [show.image?.original, show.image?.medium].filter(Boolean);
+    const posterCandidates = [show.image?.original, show.image?.medium].map(toHttpsUrl).filter(Boolean);
     return {
       source: 'tvmaze',
       sourceLabel: 'TVMaze',
@@ -577,7 +704,7 @@ async function searchTvMaze(keyword, categoryHint) {
   });
 }
 
-// ==================== ENGINE 5: Optional TMDB (User Key) ====================
+// ==================== ENGINE 7: Optional TMDB (User Key) ====================
 async function searchTmdb(keyword, tmdbKey, categoryHint) {
   if (!tmdbKey) return [];
   const isBearer = tmdbKey.length > 40 || tmdbKey.startsWith('eyJ');
@@ -606,9 +733,7 @@ async function searchTmdb(keyword, tmdbKey, categoryHint) {
       const isAnim = genres.includes(16);
       const countries = Array.isArray(s.origin_country) ? s.origin_country : [];
       let category = isMovie ? 'movie' : 'tv';
-      if (!isMovie && isAnim) {
-        category = countries.includes('JP') ? 'anime' : 'cartoon';
-      }
+      if (!isMovie && isAnim) category = countries.includes('JP') ? 'anime' : 'cartoon';
       const title = (s.title || s.name || s.original_title || s.original_name || '').trim();
       const orig = (s.original_title || s.original_name || '').trim();
       const poster = s.poster_path ? `${TMDB_IMG}${s.poster_path}` : '';
@@ -631,15 +756,16 @@ async function searchTmdb(keyword, tmdbKey, categoryHint) {
     });
 }
 
+// ==================== CHINESE-AWARE FAST PARALLEL AGGREGATOR ====================
 const searchCache = new Map();
 
-function runFastParallel(namedProviders, graceMs = 2000, maxMs = 7500) {
+function runChineseAwareParallel(namedProviders, expectChinese, graceMs = 2200, maxMs = 7500) {
   return new Promise((resolve) => {
     const collected = new Array(namedProviders.length).fill(null);
     const rateLimited = [];
     const timedOut = [];
     let finishedCount = 0;
-    let hasHits = false;
+    let graceStarted = false;
     let resolved = false;
     let graceTimer = null;
 
@@ -662,8 +788,10 @@ function runFastParallel(namedProviders, graceMs = 2000, maxMs = 7500) {
         .then((res) => {
           if (Array.isArray(res) && res.length > 0) {
             collected[idx] = res;
-            if (!hasHits) {
-              hasHits = true;
+            const hasChineseTitle = res.some((x) => /[\u4e00-\u9fa5]/.test(x.title || ''));
+            // Do not let fast English-only TVMaze hits cut off Chinese providers prematurely!
+            if (!graceStarted && (!expectChinese || hasChineseTitle)) {
+              graceStarted = true;
               graceTimer = setTimeout(finish, graceMs);
             }
           }
@@ -685,21 +813,26 @@ export async function searchShowsOnline(keyword, { categoryHint = 'all', tmdbKey
   if (!q) return [];
 
   const cacheKey = `${categoryHint}|${tmdbKey ? 't' : 'n'}|${q.toLowerCase()}`;
-  if (searchCache.has(cacheKey)) {
-    return searchCache.get(cacheKey);
-  }
+  if (searchCache.has(cacheKey)) return searchCache.get(cacheKey);
 
   const providers = [];
   if (tmdbKey) providers.push({ label: 'TMDB', promise: searchTmdb(q, tmdbKey, categoryHint) });
-  if (isNativeApp()) providers.push({ label: '豆瓣', promise: searchDouban(q, categoryHint) });
+  if (isNativeApp()) {
+    providers.push({ label: '爱奇艺', promise: searchIqiyi(q, categoryHint) });
+    providers.push({ label: '猫眼', promise: searchMaoyan(q, categoryHint) });
+    providers.push({ label: '豆瓣', promise: searchDouban(q, categoryHint) });
+  }
+  providers.push({ label: 'Bangumi', promise: searchBangumiCombined(q, categoryHint) });
   providers.push({ label: 'Apple影视', promise: searchItunes(q, categoryHint) });
-  providers.push({
-    label: 'Bangumi',
-    promise: searchBangumiV0(q, categoryHint).catch(() => searchBangumiLegacy(q, categoryHint)),
-  });
   if (categoryHint !== 'movie') providers.push({ label: 'TVMaze', promise: searchTvMaze(q, categoryHint) });
 
-  const { merged: results, rateLimited, timedOut } = await runFastParallel(providers, 2000, 7500);
+  const queryHasChinese = /[\u4e00-\u9fa5]/.test(q);
+  const { merged: results, rateLimited, timedOut } = await runChineseAwareParallel(
+    providers,
+    queryHasChinese,
+    2200,
+    7500
+  );
 
   const seen = new Set();
   const deduped = results.filter((item) => {
@@ -711,19 +844,20 @@ export async function searchShowsOnline(keyword, { categoryHint = 'all', tmdbKey
   });
 
   const qLower = q.toLowerCase();
-  const queryHasChinese = /[\u4e00-\u9fa5]/.test(q);
   const scoreItem = (item) => {
     let s = 0;
     const tLower = item.title.toLowerCase();
-    if (tLower === qLower) s += 100;
-    else if (tLower.includes(qLower)) s += 60;
-    if (queryHasChinese && /[\u4e00-\u9fa5]/.test(item.title)) s += 40;
+    if (tLower === qLower) s += 110;
+    else if (tLower.includes(qLower)) s += 65;
+    if (queryHasChinese && /[\u4e00-\u9fa5]/.test(item.title)) s += 45;
+    if (item.source === 'maoyan') s += 28;
+    if (item.source === 'iqiyi') s += 26;
     if (item.source === 'douban') s += 26;
-    if (item.source === 'itunes') s += 20;
-    if (item.source === 'tmdb-movie' || item.source === 'tmdb-tv') s += 22;
-    if (item.source === 'bangumi') s += 18;
-    if (item.poster) s += 16;
-    if (categoryHint !== 'all' && item.category === categoryHint) s += 15;
+    if (item.source === 'tmdb-movie' || item.source === 'tmdb-tv') s += 25;
+    if (item.source === 'bangumi') s += 22;
+    if (item.source === 'itunes') s += 18;
+    if (item.poster) s += 20;
+    if (categoryHint !== 'all' && item.category === categoryHint) s += 18;
     return s;
   };
 
@@ -767,7 +901,7 @@ export async function enrichSearchResult(candidate, tmdbKey = '') {
         if (mins) out.runtime = mins;
       }
     } catch {
-      // ignore, base Douban metadata + posterCandidates are already sufficient
+      // ignore
     }
     return out;
   }
@@ -783,7 +917,9 @@ export async function enrichSearchResult(candidate, tmdbKey = '') {
       const tags = Array.isArray(s.tags)
         ? s.tags.slice(0, 5).map((t) => t.name).filter(Boolean)
         : out.tags;
-      const extraPosters = [s.images?.large, s.images?.common, s.images?.medium].filter(Boolean);
+      const extraPosters = [s.images?.large, s.images?.common, s.images?.medium]
+        .map(toHttpsUrl)
+        .filter(Boolean);
       out.posterCandidates = [...new Set([...extraPosters, ...out.posterCandidates])];
       out.poster = out.posterCandidates[0] || out.poster;
       if (region) out.region = region;

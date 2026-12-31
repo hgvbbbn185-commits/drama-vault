@@ -1,4 +1,4 @@
-const CACHE_NAME = 'drama-vault-v7';
+const CACHE_NAME = 'drama-vault-v8';
 const APP_SHELL = [
   './',
   './index.html',
@@ -47,6 +47,8 @@ self.addEventListener('fetch', (event) => {
     url.hostname === 'itunes.apple.com' ||
     url.hostname === 'movie.douban.com' ||
     url.hostname === 'm.douban.com' ||
+    url.hostname === 'suggest.video.iqiyi.com' ||
+    url.hostname === 'm.maoyan.com' ||
     url.hostname === 'api.tvmaze.com'
   ) {
     return;

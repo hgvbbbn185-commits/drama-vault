@@ -74,17 +74,17 @@ jobs:
             drama-vault-android.apk
             drama-vault-share.apk
 
-      - name: Publish Signed v3.0.0 APKs to GitHub Releases
+      - name: Publish Signed v3.0.1 APKs to GitHub Releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -e
-          TAG="v3.0.0"
+          TAG="v3.0.1"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" \
               --target "${GITHUB_SHA}" \
-              --title "剧影匣 Android v3.0.0（固定签名 · 光谱墙升级 · 轻量秒同步）" \
-              --notes "重大升级 v3.0.0（已采用永久固定签名，后续更新均可直接覆盖安装不丢本机数据）：\n- 全新 3 模式艺术色彩光谱墙（流光光谱 / 电影条码 / 主色星云），支持点按查看对应作品与高清艺术长图导出；\n- 轻量增量同步：shows.json 瘦身至 <100KB，海报独立分批增量上传，自动无损迁移旧版大文件；\n- 安卓原生导出与分享：JSON 备份、票根图、光谱墙均真实写入手机并调用系统分享菜单；\n- 搜片防限流优化与限流明确提示。"
+              --title "剧影匣 Android v3.0.1（中文搜片引擎全面恢复 · 覆盖升级不丢数据）" \
+              --notes "重点修复 v3.0.1（与 v3.0.0 同签名，可直接覆盖安装无需卸载、不丢本机数据）：\n- 新增国内 5G/Wi-Fi 免代理直连主检索引擎：爱奇艺 + 猫眼影视库（支持国产电影、院线新片、国产剧与动漫）；\n- 修复 Bangumi v0 返回空数组时未自动切换旧版接口的缺陷，并在中文命中不足时双通道补全；\n- 修复 Apple 影视港台片库并行查询与中文优先并行等待策略，防止英文 TVMaze 提前截断中文结果；\n- 完整保留 v3.0.0 艺术色彩光谱墙、轻量增量同步与原生导出分享。"
           fi
           for apk in drama-vault-share.apk drama-vault-android.apk; do
             for attempt in 1 2 3; do

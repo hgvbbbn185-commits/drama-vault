@@ -37,12 +37,12 @@ if (!ksB64) {
 }
 fs.writeFileSync(path.join('android', 'app', 'release.keystore'), Buffer.from(ksB64, 'base64'));
 
-// Patch android/app/build.gradle for v3.0.0 signed release
+// Patch android/app/build.gradle for v3.0.1 signed release
 const gradlePath = path.join('android', 'app', 'build.gradle');
 let gradle = fs.readFileSync(gradlePath, 'utf8');
 
-gradle = gradle.replace(/versionCode\s+\d+/, 'versionCode 300');
-gradle = gradle.replace(/versionName\s+"[^"]+"/, 'versionName "3.0.0"');
+gradle = gradle.replace(/versionCode\s+\d+/, 'versionCode 301');
+gradle = gradle.replace(/versionName\s+"[^"]+"/, 'versionName "3.0.1"');
 
 if (!gradle.includes('signingConfigs')) {
   const signingBlock = `    signingConfigs {
@@ -63,4 +63,4 @@ gradle = gradle.replace(
 );
 
 fs.writeFileSync(gradlePath, gradle, 'utf8');
-console.log('Configured Android icons, colors, and permanent release signing (v3.0.0).');
+console.log('Configured Android icons, colors, and permanent release signing (v3.0.1).');
