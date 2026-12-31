@@ -1,5 +1,5 @@
-// GitHub Private Repository bidirectional sync via REST Contents API
-// Token stays strictly in the user's browser localStorage and is never stored in shows.json.
+// GitHub Private Repository bidirectional sync via REST Contents API (v2: items + physicalTickets + collections + companions)
+// Token stays strictly in device localStorage and is never stored inside shows.json.
 
 import { createEmptyDataset, normalizeDataset } from './storage.js';
 
@@ -37,7 +37,7 @@ function authHeaders(token) {
 
 function explainGitHubError(status, bodyText, cfg) {
   if (status === 401) {
-    return 'Token 无效或已过期（401），请检查你的 Fine-grained Personal Access Token。';
+    return 'Token 无效或已过期（401），请检查 Fine-grained Personal Access Token。';
   }
   if (status === 403) {
     return '权限不足（403），请确认 Token 已勾选该私有仓库的 Contents: Read and write 权限。';
@@ -46,7 +46,7 @@ function explainGitHubError(status, bodyText, cfg) {
     return `未找到仓库 ${cfg.owner}/${cfg.repo}（404），请确认用户名、仓库名正确且 Token 已授权该仓库。`;
   }
   if (status === 409 || status === 422) {
-    return '云端文件刚刚有其他设备更新（冲突），请重试同步。';
+    return '云端数据刚刚有其他设备更新，请重试同步。';
   }
   return `GitHub 同步请求失败（HTTP ${status}）${bodyText ? `：${bodyText.slice(0, 120)}` : ''}`;
 }
@@ -55,9 +55,6 @@ export function isGitHubConfigured(cfg) {
   return Boolean(cfg && cfg.owner && cfg.repo && cfg.token);
 }
 
-/**
- * Verify repo accessibility and check whether the data repo is Private.
- */
 export async function verifyRepository(cfg) {
   if (!isGitHubConfigured(cfg)) {
     throw new Error('请先填写 GitHub 用户名、私有仓库名和 Token。');
@@ -67,7 +64,7 @@ export async function verifyRepository(cfg) {
   try {
     res = await fetch(url, { headers: authHeaders(cfg.token) });
   } catch {
-    throw new Error('网络连接失败，请检查网络或代理设置。');
+    throw new Error('网络连接失败，请检查手机网络设置。');
   }
   if (!res.ok) {
     const txt = await res.text().catch(() => '');
@@ -81,10 +78,6 @@ export async function verifyRepository(cfg) {
   };
 }
 
-/**
- * Fetch remote shows.json and its blob SHA.
- * Returns { exists: false, sha: null, dataset: empty } when file doesn't exist yet.
- */
 export async function fetchRemoteDataset(cfg) {
   const branch = cfg.branch || 'main';
   const url = `${API_BASE}/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/contents/${DATA_FILE_PATH}?ref=${encodeURIComponent(branch)}&_t=${Date.now()}`;
@@ -111,7 +104,6 @@ export async function fetchRemoteDataset(cfg) {
   if (file.content) {
     jsonText = decodeBase64Utf8(file.content);
   } else if (file.git_url) {
-    // Files > 1MB return content="" and require fetching the Git Blob API
     const blobRes = await fetch(file.git_url, {
       headers: authHeaders(cfg.token),
       cache: 'no-store',
@@ -137,9 +129,38 @@ export async function fetchRemoteDataset(cfg) {
   };
 }
 
-/**
- * Merge local and remote datasets cleanly using item.updatedAt + deletedIds tombstones.
- */
+function mergeListById(localList, remoteList, mergedDeleted) {
+  const byId = new Map();
+  for (const entry of remoteList) byId.set(entry.id, entry);
+  for (const entry of localList) {
+    const existing = byId.get(entry.id);
+    if (!existing) {
+      byId.set(entry.id, entry);
+    } else {
+      const localTs = Date.parse(entry.updatedAt || '') || 0;
+      const remoteTs = Date.parse(existing.updatedAt || '') || 0;
+      if (localTs >= remoteTs) byId.set(entry.id, entry);
+    }
+  }
+
+  const out = [];
+  for (const [id, entry] of byId.entries()) {
+    const deletedAt = mergedDeleted[id];
+    if (deletedAt) {
+      const delTs = Date.parse(deletedAt) || 0;
+      const updTs = Date.parse(entry.updatedAt || '') || 0;
+      if (delTs >= updTs) {
+        continue;
+      } else {
+        delete mergedDeleted[id];
+      }
+    }
+    out.push(entry);
+  }
+  out.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+  return out;
+}
+
 export function mergeDatasets(localRaw, remoteRaw) {
   const local = normalizeDataset(localRaw);
   const remote = normalizeDataset(remoteRaw);
@@ -150,7 +171,7 @@ export function mergeDatasets(localRaw, remoteRaw) {
     ...Object.keys(remote.deletedIds || {}),
   ]);
 
-  const cutoffMs = Date.now() - 180 * 24 * 60 * 60 * 1000; // prune >180d tombstones
+  const cutoffMs = Date.now() - 180 * 24 * 60 * 60 * 1000;
   for (const id of allDeletedKeys) {
     const a = local.deletedIds?.[id] || '';
     const b = remote.deletedIds?.[id] || '';
@@ -161,44 +182,18 @@ export function mergeDatasets(localRaw, remoteRaw) {
     }
   }
 
-  const byId = new Map();
-  for (const item of remote.items) {
-    byId.set(item.id, item);
-  }
-  for (const item of local.items) {
-    const existing = byId.get(item.id);
-    if (!existing) {
-      byId.set(item.id, item);
-    } else {
-      const localTs = Date.parse(item.updatedAt || '') || 0;
-      const remoteTs = Date.parse(existing.updatedAt || '') || 0;
-      if (localTs >= remoteTs) {
-        byId.set(item.id, item);
-      }
-    }
-  }
-
-  const mergedItems = [];
-  for (const [id, item] of byId.entries()) {
-    const deletedAt = mergedDeleted[id];
-    if (deletedAt) {
-      const delTs = Date.parse(deletedAt) || 0;
-      const updTs = Date.parse(item.updatedAt || '') || 0;
-      if (delTs >= updTs) {
-        continue; // Deletion wins
-      } else {
-        delete mergedDeleted[id]; // Re-added / updated after deletion
-      }
-    }
-    mergedItems.push(item);
-  }
-
-  mergedItems.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+  const items = mergeListById(local.items, remote.items, mergedDeleted);
+  const physicalTickets = mergeListById(local.physicalTickets, remote.physicalTickets, mergedDeleted);
+  const collections = mergeListById(local.collections, remote.collections, mergedDeleted);
+  const companionsList = [...new Set([...(remote.companionsList || []), ...(local.companionsList || [])])];
 
   return {
-    version: 1,
+    version: 2,
     updatedAt: new Date().toISOString(),
-    items: mergedItems,
+    items,
+    physicalTickets,
+    collections,
+    companionsList,
     deletedIds: mergedDeleted,
   };
 }
@@ -233,12 +228,6 @@ async function putRemoteDataset(cfg, dataset, sha, commitMessage) {
   return result.content?.sha || null;
 }
 
-/**
- * Full bidirectional sync:
- * 1. Pull remote shows.json
- * 2. Merge local + remote (preserving additions, edits, and deletions)
- * 3. Push merged JSON back if changed (or if remote doesn't exist yet), retrying once on 409/422.
- */
 export async function syncWithGitHub(cfg, localDataset, reason = 'Sync watchlist') {
   if (!isGitHubConfigured(cfg)) {
     throw new Error('尚未配置 GitHub 私有仓库同步信息。');
@@ -248,16 +237,16 @@ export async function syncWithGitHub(cfg, localDataset, reason = 'Sync watchlist
     const remote = await fetchRemoteDataset(cfg);
     const merged = mergeDatasets(localDataset, remote.dataset);
 
-    const remoteFingerprint = JSON.stringify({
-      items: remote.dataset.items,
-      deletedIds: remote.dataset.deletedIds,
-    });
-    const mergedFingerprint = JSON.stringify({
-      items: merged.items,
-      deletedIds: merged.deletedIds,
-    });
+    const fingerprint = (d) =>
+      JSON.stringify({
+        items: d.items,
+        physicalTickets: d.physicalTickets,
+        collections: d.collections,
+        companionsList: d.companionsList,
+        deletedIds: d.deletedIds,
+      });
 
-    if (remote.exists && remoteFingerprint === mergedFingerprint) {
+    if (remote.exists && fingerprint(remote.dataset) === fingerprint(merged)) {
       return {
         dataset: merged,
         pushed: false,
@@ -271,7 +260,7 @@ export async function syncWithGitHub(cfg, localDataset, reason = 'Sync watchlist
         cfg,
         merged,
         remote.sha,
-        `${reason} (${merged.items.length} items)`
+        `${reason} (${merged.items.length} works)`
       );
       return {
         dataset: merged,

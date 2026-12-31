@@ -1,12 +1,9 @@
 {
-  "appId": "io.github.hgvbbbn185.dramavault",
+  "appId": "com.dramavault.app",
   "appName": "剧影匣",
   "webDir": "www",
-  "server": {
-    "androidScheme": "https"
-  },
   "android": {
-    "backgroundColor": "#0d0f14",
-    "allowMixedContent": true
+    "allowMixedContent": true,
+    "backgroundColor": "#4e425c"
   }
 }

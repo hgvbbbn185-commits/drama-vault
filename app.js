@@ -1,12 +1,15 @@
 import {
-  compressPosterFile,
+  compressImageFile,
   createEmptyDataset,
-  getSampleShows,
+  fallbackColorsForTitle,
+  getSampleItems,
   loadDataset,
   loadGitHubConfig,
   loadPrefs,
+  normalizeCollection,
   normalizeDataset,
   normalizeItem,
+  normalizePhysicalTicket,
   saveDataset,
   saveGitHubConfig,
   savePrefs,
@@ -18,8 +21,14 @@ import {
   verifyRepository,
 } from './sync.js';
 import { enrichSearchResult, searchShowsOnline } from './search.js';
+import {
+  exportMovieTicketPng,
+  exportSpectrumWallPng,
+  generateBarcodeSvg,
+} from './canvas.js';
 
-const CATEGORY_LABELS = {
+const CAT_LABELS = {
+  movie: '电影',
   tv: '电视剧',
   anime: '动漫',
   cartoon: '动画片',
@@ -31,26 +40,48 @@ const STATUS_LABELS = {
   wish: '想看',
 };
 
+const SORT_LABELS = {
+  updatedAt: '最近更新',
+  rating: '评分最高',
+  year: '年份最新',
+  title: '名称排序',
+};
+
 const state = {
   dataset: createEmptyDataset(),
   ghConfig: loadGitHubConfig(),
   prefs: loadPrefs(),
-  activeTab: 'watching', // 'watching' | 'watched' | 'all' | 'settings'
-  categoryFilter: 'all', // 'all' | 'tv' | 'anime' | 'cartoon'
-  allSubStatus: 'all', // 'all' | 'watching' | 'watched' | 'wish'
+
+  activeTab: 'library', // 'library' | 'tickets' | 'stats' | 'settings'
+  libSub: 'watched', // 'watching' | 'watched' | 'wish' | 'playlists'
+  ticketSub: 'wallet', // 'wallet' | 'physical'
+  statsSub: 'overview', // 'overview' | 'ledger'
+  statsScope: 'ALL', // 'ALL' | '电影' | '剧集'
+
+  searchOpen: false,
   searchQuery: '',
-  selectedShowId: null,
-  syncState: 'idle', // 'idle' | 'syncing' | 'synced' | 'error'
+
+  filters: {
+    rating: 'all',
+    year: 'all',
+    category: 'all',
+    channel: 'all',
+    genre: 'all',
+  },
+
+  activePlaylist: null, // { id, name, isCustom, itemIds? }
+  expandedTicketGroups: new Set(),
+  selectedWorkId: null,
+  editingPlaylistId: null,
   onlineResults: [],
-  deferredInstallPrompt: null,
+  syncState: 'idle',
   confirmResolve: null,
   toastTimer: null,
 };
 
-// DOM shortcut
 const $ = (id) => document.getElementById(id);
 
-function escapeHtml(str) {
+function esc(str) {
   return String(str ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -59,18 +90,22 @@ function escapeHtml(str) {
     .replace(/'/g, '&#39;');
 }
 
-function isSafeImageSrc(url) {
-  const s = String(url || '').trim();
-  return /^(https?:\/\/|data:image\/)/i.test(s);
+function isSafeImg(url) {
+  return /^(https?:\/\/|data:image\/)/i.test(String(url || '').trim());
 }
 
-function formatRating(r) {
-  const num = Number(r) || 0;
-  if (num <= 0) return '未评分';
-  return Number.isInteger(num) ? `${num}.0` : num.toFixed(1);
+function fmtStar(r) {
+  const n = Number(r) || 0;
+  return n > 0 ? n.toFixed(1) : '';
 }
 
-function formatDateShort(iso) {
+function fmtPrice(p) {
+  const n = Number(p) || 0;
+  if (n <= 0) return '¥0';
+  return Number.isInteger(n) ? `¥${n}` : `¥${n.toFixed(1)}`;
+}
+
+function fmtDateShort(iso) {
   if (!iso) return '';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
@@ -79,194 +114,284 @@ function formatDateShort(iso) {
 
 function renderStarsHtml(rating, interactive = false) {
   const val = Number(rating) || 0;
-  const out = [];
+  let html = '';
   for (let i = 1; i <= 5; i++) {
-    const fullThreshold = i * 2;
-    const halfThreshold = fullThreshold - 1;
-    let cls = 'star-btn';
-    if (val >= fullThreshold) cls += ' filled';
-    else if (val >= halfThreshold) cls += ' half';
+    let cls = 'star-i';
+    if (val >= i) cls += ' full';
+    else if (val >= i - 0.5) cls += ' half';
     if (interactive) {
-      out.push(
-        `<button type="button" class="${cls}" data-star-index="${i}" aria-label="设为 ${fullThreshold} 分">★</button>`
-      );
+      html += `<button type="button" class="${cls}" data-star-i="${i}" aria-label="${i}星">★</button>`;
     } else {
-      out.push(`<span class="${cls}">★</span>`);
+      html += `<span class="${cls}">★</span>`;
     }
   }
-  return out.join('');
+  return html;
 }
 
-function renderPosterInnerHtml(show) {
-  const initial = escapeHtml((show.title || '?').slice(0, 1));
-  const titleEsc = escapeHtml(show.title || '');
-  const catCls = `cat-${show.category || 'tv'}`;
-  const fallback = `
-    <div class="poster-fallback ${catCls}">
-      <div class="poster-fallback-initial">${initial}</div>
-      <div class="poster-fallback-title">${titleEsc}</div>
-    </div>
-  `;
-  if (isSafeImageSrc(show.poster)) {
-    return `<img class="poster-img" src="${escapeHtml(show.poster)}" alt="${titleEsc}" loading="lazy" referrerpolicy="no-referrer" data-fallback-title="${titleEsc}" data-fallback-cat="${escapeHtml(show.category)}">`;
+function posterImgHtml(item, extraClass = 'poster-img') {
+  const [c1, c2] = [
+    item.posterColor || fallbackColorsForTitle(item.title)[0],
+    item.posterAccent || fallbackColorsForTitle(item.title)[1],
+  ];
+  const fallback = `<div class="poster-fallback" style="background:linear-gradient(155deg,${esc(c1)},${esc(c2)})"><div class="poster-fallback-big">${esc((item.title || '?').slice(0, 1))}</div></div>`;
+  if (isSafeImg(item.poster)) {
+    return `<img class="${extraClass}" src="${esc(item.poster)}" alt="${esc(item.title)}" loading="lazy" referrerpolicy="no-referrer" data-fb-title="${esc(item.title)}" data-fb-c1="${esc(c1)}" data-fb-c2="${esc(c2)}">`;
   }
   return fallback;
 }
 
-// Toast
-function showToast(message, actionLabel = '', onAction = null, duration = 2600) {
+function attachImgFallbacks(rootEl) {
+  rootEl.querySelectorAll('img[data-fb-title]').forEach((img) => {
+    const swap = () => {
+      const div = document.createElement('div');
+      div.className = 'poster-fallback';
+      div.style.background = `linear-gradient(155deg,${img.dataset.fbC1 || '#2b3a55'},${img.dataset.fbC2 || '#748cab'})`;
+      div.innerHTML = `<div class="poster-fallback-big">${esc((img.dataset.fbTitle || '?').slice(0, 1))}</div>`;
+      img.replaceWith(div);
+    };
+    if (img.complete && img.naturalWidth === 0) swap();
+    else img.addEventListener('error', swap, { once: true });
+  });
+}
+
+// Toast & Confirm
+function showToast(msg, actionLabel = '', onAction = null, ms = 2500) {
   const el = $('toast');
   clearTimeout(state.toastTimer);
-  el.innerHTML = `<span>${escapeHtml(message)}</span>${actionLabel ? `<button type="button" class="toast-action">${escapeHtml(actionLabel)}</button>` : ''}`;
-  if (actionLabel && typeof onAction === 'function') {
-    el.querySelector('.toast-action')?.addEventListener('click', () => {
+  el.innerHTML = `<span>${esc(msg)}</span>${actionLabel ? `<button type="button" class="toast-act">${esc(actionLabel)}</button>` : ''}`;
+  if (actionLabel && onAction) {
+    el.querySelector('.toast-act')?.addEventListener('click', () => {
       el.classList.add('hidden');
       onAction();
     });
   }
   el.classList.remove('hidden');
-  state.toastTimer = setTimeout(() => {
-    el.classList.add('hidden');
-  }, duration);
+  state.toastTimer = setTimeout(() => el.classList.add('hidden'), ms);
 }
 
-// Confirm Dialog
-function showConfirm({ title, message, okText = '确认删除', danger = true }) {
+function showConfirm({ title, message, okText = '确认删除' }) {
   return new Promise((resolve) => {
     state.confirmResolve = resolve;
     $('confirm-title').textContent = title;
     $('confirm-message').textContent = message;
-    const okBtn = $('btn-confirm-ok');
-    okBtn.textContent = okText;
-    okBtn.className = danger ? 'btn danger' : 'btn primary';
+    $('btn-confirm-ok').textContent = okText;
     $('confirm-modal').classList.remove('hidden');
   });
 }
 
-function closeConfirm(result) {
+function closeConfirm(val) {
   $('confirm-modal').classList.add('hidden');
   if (state.confirmResolve) {
-    const r = state.confirmResolve;
+    const fn = state.confirmResolve;
     state.confirmResolve = null;
-    r(result);
+    fn(val);
   }
 }
 
-// Theme & View Mode
-function applyTheme(theme) {
-  document.documentElement.setAttribute('data-theme', theme);
-  $('meta-theme-color').setAttribute('content', theme === 'light' ? '#f4f5f8' : '#0d0f14');
-  $('icon-sun').classList.toggle('hidden', theme === 'light');
-  $('icon-moon').classList.toggle('hidden', theme !== 'light');
-}
-
-function applyViewMode(mode) {
-  const isList = mode === 'list';
-  $('icon-view-grid').classList.toggle('hidden', isList);
-  $('icon-view-list').classList.toggle('hidden', !isList);
-}
-
-// Sync UI Indicator
+// ==================== SYNC & PERSISTENCE ====================
 function updateSyncUI() {
-  const configured = isGitHubConfigured(state.ghConfig);
+  const cfg = state.ghConfig;
+  const ok = isGitHubConfigured(cfg);
   const dot = $('sync-dot');
-  const pillText = $('sync-pill-text');
+  const label = $('sync-label');
   const badge = $('gh-sync-badge');
 
   dot.className = 'sync-dot';
-  if (!configured) {
-    pillText.textContent = '本地模式';
+  if (!ok) {
+    label.textContent = '本地';
     badge.textContent = '未连接';
   } else if (state.syncState === 'syncing') {
     dot.classList.add('syncing');
-    pillText.textContent = '同步中…';
+    label.textContent = '同步中';
     badge.textContent = '同步中…';
   } else if (state.syncState === 'error') {
     dot.classList.add('error');
-    pillText.textContent = '同步失败';
-    badge.textContent = '连接异常';
+    label.textContent = '异常';
+    badge.textContent = '同步失败';
   } else {
     dot.classList.add('synced');
-    pillText.textContent = '已同步';
-    badge.textContent = '已连接私有库';
+    label.textContent = '已同步';
+    badge.textContent = '已连私有库';
   }
 
-  $('gh-last-sync-text').textContent = state.ghConfig.lastSyncAt
-    ? `上次同步：${formatDateShort(state.ghConfig.lastSyncAt)}`
+  $('gh-last-sync-text').textContent = cfg.lastSyncAt
+    ? `上次同步：${fmtDateShort(cfg.lastSyncAt)}`
     : '尚未与云端同步';
 }
 
-let syncQueue = Promise.resolve();
-function triggerSync(reason = 'Update watchlist', { silent = false } = {}) {
+let syncChain = Promise.resolve();
+function triggerSync(reason = 'Sync', { silent = false } = {}) {
   if (!isGitHubConfigured(state.ghConfig)) return Promise.resolve();
-  syncQueue = syncQueue.then(async () => {
+  syncChain = syncChain.then(async () => {
     state.syncState = 'syncing';
     updateSyncUI();
     try {
       const res = await syncWithGitHub(state.ghConfig, state.dataset, reason);
       state.dataset = await saveDataset(res.dataset);
-      state.ghConfig = saveGitHubConfig({
-        ...state.ghConfig,
-        lastSyncAt: res.syncedAt,
-      });
+      state.ghConfig = saveGitHubConfig({ ...state.ghConfig, lastSyncAt: res.syncedAt });
       state.syncState = 'synced';
       updateSyncUI();
-      renderAll();
+      renderCurrentTab();
       if (!silent) {
-        showToast(res.pushed ? `已同步到私有仓库（共 ${res.itemCount} 部）` : `已是最新（共 ${res.itemCount} 部）`);
+        showToast(res.pushed ? `已同步私有库（共 ${res.itemCount} 部）` : `已是最新（共 ${res.itemCount} 部）`);
       }
     } catch (err) {
       state.syncState = 'error';
       updateSyncUI();
-      if (!silent) {
-        showToast(err.message || '同步失败', '去设置', () => switchTab('settings'), 4200);
-      }
+      if (!silent) showToast(err.message || '同步失败', '去设置', () => switchTab('settings'), 4000);
     }
   });
-  return syncQueue;
+  return syncChain;
 }
 
-async function persistAndMaybeSync(reason) {
+async function persistAndSync(reason) {
   state.dataset.updatedAt = new Date().toISOString();
   state.dataset = await saveDataset(state.dataset);
-  renderAll();
+  renderCurrentTab();
+  if (state.selectedWorkId && !$('detail-modal').classList.contains('hidden')) {
+    const item = state.dataset.items.find((x) => x.id === state.selectedWorkId);
+    if (item) renderDetailModal(item);
+  }
   if (isGitHubConfigured(state.ghConfig) && state.ghConfig.autoSync) {
     triggerSync(reason, { silent: true });
   }
 }
 
-// Filtering & Sorting
-function getFilteredShows() {
-  let list = [...state.dataset.items];
+// ==================== TAB & HEADER NAVIGATION ====================
+function switchTab(tab) {
+  state.activeTab = tab;
+  document.body.setAttribute('data-tab-bg', tab);
 
-  if (state.activeTab === 'watching') {
-    list = list.filter((s) => s.status === 'watching');
-  } else if (state.activeTab === 'watched') {
-    list = list.filter((s) => s.status === 'watched');
-  } else if (state.activeTab === 'all' && state.allSubStatus !== 'all') {
-    list = list.filter((s) => s.status === state.allSubStatus);
+  document.querySelectorAll('.dock-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.tab === tab);
+  });
+
+  const titles = { library: '片库', tickets: '票根', stats: '统计', settings: '设置' };
+  $('page-title').textContent = titles[tab] || '片库';
+
+  $('subtabs-library').classList.toggle('hidden', tab !== 'library');
+  $('subtabs-tickets').classList.toggle('hidden', tab !== 'tickets');
+  $('subtabs-stats').classList.toggle('hidden', tab !== 'stats');
+
+  $('view-library').classList.toggle('hidden', tab !== 'library');
+  $('view-tickets').classList.toggle('hidden', tab !== 'tickets');
+  $('view-stats').classList.toggle('hidden', tab !== 'stats');
+  $('view-settings').classList.toggle('hidden', tab !== 'settings');
+
+  // Update contextual header extra icon
+  const extraBtn = $('btn-header-extra');
+  if (tab === 'tickets') {
+    extraBtn.title = '上传实体票';
+    extraBtn.innerHTML = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h3l2-2h6l2 2h3a1.5 1.5 0 0 1 1.5 1.5v10A1.5 1.5 0 0 1 20 20H4a1.5 1.5 0 0 1-1.5-1.5v-10A1.5 1.5 0 0 1 4 7z"/><circle cx="12" cy="13.5" r="3.2"/></svg>`;
+  } else if (tab === 'stats') {
+    extraBtn.title = '管理常一起看的人';
+    extraBtn.innerHTML = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>`;
+  } else if (tab === 'settings') {
+    extraBtn.title = '立即同步私有库';
+    extraBtn.innerHTML = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 1-15.4 6.4L3 16"/><path d="M3 12a9 9 0 0 1 15.4-6.4L21 8"/><polyline points="3 21 3 16 8 16"/><polyline points="21 3 21 8 16 8"/></svg>`;
+  } else {
+    extraBtn.title = '新建片单';
+    extraBtn.innerHTML = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="2.2"/><circle cx="6" cy="17" r="2.2"/><circle cx="18" cy="17" r="2.2"/><line x1="10.9" y1="6.9" x2="7.1" y2="15.1"/><line x1="13.1" y1="6.9" x2="16.9" y2="15.1"/><line x1="8.2" y1="17" x2="15.8" y2="17"/></svg>`;
   }
 
-  if (state.categoryFilter !== 'all') {
-    list = list.filter((s) => s.category === state.categoryFilter);
+  renderCurrentTab();
+  window.scrollTo({ top: 0, behavior: 'instant' });
+}
+
+function renderCurrentTab() {
+  if (state.activeTab === 'library') renderLibrary();
+  else if (state.activeTab === 'tickets') renderTickets();
+  else if (state.activeTab === 'stats') renderStats();
+  else updateSyncUI();
+}
+
+// ==================== VIEW 1: 片库 & 片单 ====================
+function getSmartPlaylists() {
+  const items = state.dataset.items;
+  const defs = [
+    { id: 'smart_imax', name: 'IMAX', match: (x) => x.hall === 'IMAX', kindLabel: '片单' },
+    { id: 'smart_online', name: '线上', match: (x) => x.channel === 'online', kindLabel: '片单' },
+    { id: 'smart_4d', name: '4D', match: (x) => x.hall === '4D', kindLabel: '片单' },
+    { id: 'smart_3d', name: '3D', match: (x) => x.hall === '3D', kindLabel: '片单' },
+    { id: 'smart_cinema', name: '线下', match: (x) => x.channel === 'cinema', kindLabel: '片单' },
+    { id: 'smart_perfect', name: '满分', match: (x) => Number(x.rating) >= 5, kindLabel: '' },
+    { id: 'smart_rewatch', name: '重看过', match: (x) => Number(x.rewatchCount) > 1, kindLabel: '' },
+    { id: 'smart_giant', name: '巨幕厅', match: (x) => x.hall === '巨幕厅' || x.hall === '杜比厅', kindLabel: '' },
+    { id: 'smart_anime', name: '动漫收藏', match: (x) => x.category === 'anime' || x.category === 'cartoon', kindLabel: '' },
+    { id: 'smart_tv', name: '电视剧', match: (x) => x.category === 'tv', kindLabel: '' },
+  ];
+
+  const smart = defs
+    .map((d) => {
+      const matched = items.filter(d.match);
+      return {
+        id: d.id,
+        name: d.name,
+        isCustom: false,
+        kindLabel: d.kindLabel,
+        items: matched,
+      };
+    })
+    .filter((pl) => pl.items.length > 0 || ['smart_cinema', 'smart_online', 'smart_perfect', 'smart_imax'].includes(pl.id));
+
+  const custom = state.dataset.collections.map((c) => {
+    const idSet = new Set(c.itemIds);
+    return {
+      id: c.id,
+      name: c.name,
+      isCustom: true,
+      kindLabel: '自定义片单',
+      items: items.filter((x) => idSet.has(x.id)),
+    };
+  });
+
+  return [...custom, ...smart];
+}
+
+function getFilteredLibraryItems() {
+  let list = [...state.dataset.items];
+
+  if (state.activePlaylist) {
+    const allPl = getSmartPlaylists();
+    const found = allPl.find((p) => p.id === state.activePlaylist.id);
+    list = found ? [...found.items] : [];
+  } else {
+    list = list.filter((x) => x.status === state.libSub);
+  }
+
+  const f = state.filters;
+  if (f.rating !== 'all') {
+    if (f.rating === '5') list = list.filter((x) => x.rating >= 5);
+    else if (f.rating === '4.5') list = list.filter((x) => x.rating >= 4.5);
+    else if (f.rating === '4') list = list.filter((x) => x.rating >= 4);
+    else if (f.rating === '3') list = list.filter((x) => x.rating >= 3);
+    else if (f.rating === 'unrated') list = list.filter((x) => !x.rating);
+  }
+  if (f.year !== 'all') {
+    list = list.filter((x) => x.year === f.year);
+  }
+  if (f.category !== 'all') {
+    list = list.filter((x) => x.category === f.category);
+  }
+  if (f.channel !== 'all') {
+    if (f.channel === 'cinema' || f.channel === 'online') {
+      list = list.filter((x) => x.channel === f.channel);
+    } else {
+      list = list.filter((x) => x.hall === f.channel);
+    }
+  }
+  if (f.genre !== 'all') {
+    list = list.filter((x) => (x.tags || []).includes(f.genre));
   }
 
   const q = state.searchQuery.trim().toLowerCase();
   if (q) {
-    list = list.filter((s) => {
-      const hay = [
-        s.title,
-        s.originalTitle,
-        s.summary,
-        s.notes,
-        s.region,
-        s.year,
-        ...(s.tags || []),
-      ]
+    list = list.filter((x) =>
+      [x.title, x.originalTitle, x.summary, x.notes, x.cinema, x.hall, x.region, x.year, ...(x.tags || [])]
         .join(' ')
-        .toLowerCase();
-      return hay.includes(q);
-    });
+        .toLowerCase()
+        .includes(q)
+    );
   }
 
   const sortBy = state.prefs.sortBy;
@@ -276,9 +401,8 @@ function getFilteredShows() {
       return (b.updatedAt || '').localeCompare(a.updatedAt || '');
     }
     if (sortBy === 'year') {
-      const ya = parseInt(a.year, 10) || 0;
-      const yb = parseInt(b.year, 10) || 0;
-      if (yb !== ya) return yb - ya;
+      const diff = (parseInt(b.year, 10) || 0) - (parseInt(a.year, 10) || 0);
+      if (diff !== 0) return diff;
       return (b.updatedAt || '').localeCompare(a.updatedAt || '');
     }
     if (sortBy === 'title') {
@@ -290,187 +414,168 @@ function getFilteredShows() {
   return list;
 }
 
-function updateBadgesAndStats() {
-  const items = state.dataset.items;
-  const watchingCount = items.filter((s) => s.status === 'watching').length;
-  const watchedCount = items.filter((s) => s.status === 'watched').length;
-  const wishCount = items.filter((s) => s.status === 'wish').length;
+function updateFilterBarLabels() {
+  const f = state.filters;
+  const ratingMap = { all: '评分', '5': '满分', '4.5': '4.5★+', '4': '4★+', '3': '3★+', unrated: '未评' };
+  const catMap = { all: '类型', ...CAT_LABELS };
+  const chMap = { all: '渠道', cinema: '线下影院', online: '线上', IMAX: 'IMAX', 巨幕厅: '巨幕厅', '3D': '3D', '4D': '4D' };
 
-  const badgeW = $('badge-watching');
-  badgeW.textContent = watchingCount > 99 ? '99+' : String(watchingCount);
-  badgeW.classList.toggle('hidden', watchingCount === 0);
+  $('fl-rating').textContent = ratingMap[f.rating] || '评分';
+  $('fl-year').textContent = f.year === 'all' ? '年份' : f.year;
+  $('fl-category').textContent = catMap[f.category] || '类型';
+  $('fl-channel').textContent = chMap[f.channel] || f.channel;
+  $('fl-genre').textContent = f.genre === 'all' ? '流派' : f.genre;
 
-  const badgeD = $('badge-watched');
-  badgeD.textContent = watchedCount > 99 ? '99+' : String(watchedCount);
-  badgeD.classList.toggle('hidden', watchedCount === 0);
+  document.querySelectorAll('.filter-trigger').forEach((btn) => {
+    const k = btn.dataset.filterKey;
+    btn.classList.toggle('filtered', f[k] !== 'all');
+  });
 
-  // Category counts for current tab scope
-  let scoped = items;
-  if (state.activeTab === 'watching') scoped = items.filter((s) => s.status === 'watching');
-  else if (state.activeTab === 'watched') scoped = items.filter((s) => s.status === 'watched');
-  else if (state.activeTab === 'all' && state.allSubStatus !== 'all') {
-    scoped = items.filter((s) => s.status === state.allSubStatus);
-  }
+  const activeDesc = [];
+  if (f.rating !== 'all') activeDesc.push(ratingMap[f.rating]);
+  if (f.year !== 'all') activeDesc.push(`${f.year}年`);
+  if (f.category !== 'all') activeDesc.push(catMap[f.category]);
+  if (f.channel !== 'all') activeDesc.push(chMap[f.channel] || f.channel);
+  if (f.genre !== 'all') activeDesc.push(f.genre);
 
-  document.querySelector('[data-count-cat="all"]').textContent = String(scoped.length);
-  document.querySelector('[data-count-cat="tv"]').textContent = String(
-    scoped.filter((s) => s.category === 'tv').length
-  );
-  document.querySelector('[data-count-cat="anime"]').textContent = String(
-    scoped.filter((s) => s.category === 'anime').length
-  );
-  document.querySelector('[data-count-cat="cartoon"]').textContent = String(
-    scoped.filter((s) => s.category === 'cartoon').length
-  );
-
-  // Stats dashboard
-  $('stat-total').textContent = String(items.length);
-  $('stat-watching').textContent = String(watchingCount);
-  $('stat-watched').textContent = String(watchedCount);
-  $('stat-wish').textContent = String(wishCount);
-
-  const rated = items.filter((s) => Number(s.rating) > 0);
-  const avg =
-    rated.length > 0
-      ? (rated.reduce((sum, s) => sum + Number(s.rating), 0) / rated.length).toFixed(1)
-      : '--';
-  $('stat-avg-rating').textContent = `均分 ${avg}`;
-
-  const tvN = items.filter((s) => s.category === 'tv').length;
-  const animeN = items.filter((s) => s.category === 'anime').length;
-  const cartoonN = items.filter((s) => s.category === 'cartoon').length;
-  $('stat-tv').textContent = String(tvN);
-  $('stat-anime').textContent = String(animeN);
-  $('stat-cartoon').textContent = String(cartoonN);
-
-  const sumCat = tvN + animeN + cartoonN;
-  if (sumCat > 0) {
-    $('bar-tv').style.width = `${(tvN / sumCat) * 100}%`;
-    $('bar-anime').style.width = `${(animeN / sumCat) * 100}%`;
-    $('bar-cartoon').style.width = `${(cartoonN / sumCat) * 100}%`;
+  const strip = $('active-filter-strip');
+  if (activeDesc.length > 0) {
+    $('active-filter-summary').textContent = `当前筛选：${activeDesc.join(' · ')}（${SORT_LABELS[state.prefs.sortBy]}）`;
+    strip.classList.remove('hidden');
   } else {
-    $('bar-tv').style.width = '33.3%';
-    $('bar-anime').style.width = '33.3%';
-    $('bar-cartoon').style.width = '33.4%';
+    strip.classList.add('hidden');
   }
 }
 
-function renderShows() {
-  const container = $('shows-container');
-  const emptyEl = $('empty-state');
-  const list = getFilteredShows();
+function renderPlaylistsGrid() {
+  const pls = getSmartPlaylists();
+  const grid = $('playlists-grid');
+  grid.innerHTML = pls
+    .map((pl) => {
+      const cover = pl.items.find((x) => isSafeImg(x.poster));
+      const [c1, c2] = fallbackColorsForTitle(pl.name);
+      const bg = cover
+        ? `<img src="${esc(cover.poster)}" alt="${esc(pl.name)}" loading="lazy" referrerpolicy="no-referrer" data-fb-title="${esc(pl.name)}" data-fb-c1="${esc(c1)}" data-fb-c2="${esc(c2)}">`
+        : `<div class="poster-fallback" style="background:linear-gradient(145deg,${esc(c1)},${esc(c2)})"></div>`;
+      const countText = pl.kindLabel ? `${pl.kindLabel} · ${pl.items.length} 部` : `${pl.items.length} 部`;
+      return `
+        <article class="playlist-card" data-open-playlist="${esc(pl.id)}">
+          ${bg}
+          <div class="playlist-scrim">
+            <div class="playlist-name">${esc(pl.name)}</div>
+            <div class="playlist-count">${esc(countText)}</div>
+          </div>
+        </article>
+      `;
+    })
+    .join('');
+  attachImgFallbacks(grid);
+}
 
-  if (list.length === 0) {
-    container.innerHTML = '';
-    emptyEl.classList.remove('hidden');
-    const hasAny = state.dataset.items.length > 0;
-    if (hasAny) {
-      $('empty-title').textContent =
-        state.searchQuery.trim()
-          ? '没有匹配的剧集'
-          : state.activeTab === 'watching'
-            ? '目前没有正在追的剧'
-            : state.activeTab === 'watched'
-              ? '还没有标记为「看过」的作品'
-              : '当前筛选下暂无记录';
-      $('empty-desc').textContent =
-        state.searchQuery.trim()
-          ? '试试换个关键词，或者点「＋」直接新增这部剧。'
-          : '点击底部「＋」按钮添加新剧，或切换分类查看全部收藏。';
-      $('btn-empty-sample').classList.add('hidden');
-    } else {
-      $('empty-title').textContent = '还没有收藏剧集';
-      $('empty-desc').textContent =
-        '点底部「+」按钮搜索剧名，自动填入海报封面与情节介绍，记录你的个人追剧清单。';
-      $('btn-empty-sample').classList.remove('hidden');
-    }
+function renderLibrary() {
+  const isPlaylistsHome = state.libSub === 'playlists' && !state.activePlaylist;
+  $('playlists-panel').classList.toggle('hidden', !isPlaylistsHome);
+  $('library-filter-bar').classList.toggle('hidden', isPlaylistsHome);
+  $('playlist-active-bar').classList.toggle('hidden', !state.activePlaylist);
+
+  if (isPlaylistsHome) {
+    $('active-filter-strip').classList.add('hidden');
+    $('library-grid').classList.add('hidden');
+    $('library-empty').classList.add('hidden');
+    renderPlaylistsGrid();
     return;
   }
 
-  emptyEl.classList.add('hidden');
-  const isList = state.prefs.viewMode === 'list';
-  container.className = isList ? 'shows-list' : 'shows-grid';
+  if (state.activePlaylist) {
+    const pl = getSmartPlaylists().find((p) => p.id === state.activePlaylist.id);
+    $('playlist-active-title').textContent = pl ? pl.name : state.activePlaylist.name;
+    $('playlist-active-count').textContent = pl ? `${pl.items.length} 部` : '0 部';
+    $('playlist-custom-actions').classList.toggle('hidden', !state.activePlaylist.isCustom);
+  }
 
-  if (isList) {
-    container.innerHTML = list
-      .map((show) => {
-        const epText =
-          show.totalEp > 0
-            ? `${show.currentEp}/${show.totalEp} 集`
-            : show.currentEp > 0
-              ? `看到第 ${show.currentEp} 集`
-              : '';
-        const ratingHtml =
-          show.rating > 0
-            ? `<span class="list-rating-inline">★ ${formatRating(show.rating)}</span>`
-            : '';
+  updateFilterBarLabels();
+  const list = getFilteredLibraryItems();
+  const grid = $('library-grid');
+  const empty = $('library-empty');
+
+  if (list.length === 0) {
+    grid.classList.add('hidden');
+    empty.classList.remove('hidden');
+    const hasAny = state.dataset.items.length > 0;
+    $('btn-empty-sample').classList.toggle('hidden', hasAny);
+    $('library-empty-title').textContent = hasAny ? '当前条件下暂无作品' : '片库还是空的';
+    $('library-empty-desc').textContent = hasAny
+      ? '试试切换上方筛选条件，或点右下角「+」录入新作品。'
+      : '点右下角「+」记录电影（海报+票根）或追更电视剧、动漫与动画片。';
+    return;
+  }
+
+  empty.classList.add('hidden');
+  grid.classList.remove('hidden');
+  const cols = state.prefs.gridCols || 2;
+  grid.className = `poster-wall cols-${cols}`;
+
+  if (cols === 1) {
+    grid.innerHTML = list
+      .map((item) => {
+        const meta = [
+          item.year,
+          CAT_LABELS[item.category],
+          item.category === 'movie'
+            ? item.hall
+            : item.totalEp > 0
+              ? `${item.currentEp}/${item.totalEp}集`
+              : item.currentEp > 0
+                ? `第${item.currentEp}集`
+                : '',
+        ]
+          .filter(Boolean)
+          .join(' · ');
         return `
-          <article class="show-card-list" data-show-id="${escapeHtml(show.id)}">
-            <div class="list-poster-frame">
-              ${renderPosterInnerHtml(show)}
-            </div>
-            <div class="list-info">
-              <div class="list-head-row">
-                <h3 class="list-title">${escapeHtml(show.title)}</h3>
-                ${ratingHtml}
+          <article class="list-glass-card" data-work-id="${esc(item.id)}">
+            <div class="list-thumb">${posterImgHtml(item)}</div>
+            <div class="list-content">
+              <div class="list-top">
+                <h3 class="list-title">${esc(item.title)}</h3>
+                ${item.rating > 0 ? `<span class="list-rate">★ ${fmtStar(item.rating)}</span>` : ''}
               </div>
-              <div class="list-meta-tags">
-                <span class="status-badge ${escapeHtml(show.status)}">${STATUS_LABELS[show.status]}</span>
-                <span>${CATEGORY_LABELS[show.category]}</span>
-                ${show.year ? `<span>· ${escapeHtml(show.year)}</span>` : ''}
-                ${show.region ? `<span>· ${escapeHtml(show.region)}</span>` : ''}
-              </div>
-              <p class="list-summary">${escapeHtml(show.summary || show.notes || '暂无情节介绍')}</p>
-              <div class="list-foot-row">
-                <span>${escapeHtml(epText || '点击查看详情')}</span>
-                ${show.status === 'watching' ? `<button type="button" class="quick-ep-btn" data-quick-plus="${escapeHtml(show.id)}">+1 集</button>` : ''}
-              </div>
+              <div class="list-sub">${esc(meta)}</div>
+              <p class="list-plot">${esc(item.summary || item.notes || '暂无情节介绍')}</p>
             </div>
           </article>
         `;
       })
       .join('');
   } else {
-    container.innerHTML = list
-      .map((show) => {
+    grid.innerHTML = list
+      .map((item) => {
+        const isSeriesWatching = item.category !== 'movie' && item.status === 'watching';
         const pct =
-          show.totalEp > 0
-            ? Math.min(100, Math.round((show.currentEp / show.totalEp) * 100))
-            : 0;
-        const epText =
-          show.status === 'watching'
-            ? show.totalEp > 0
-              ? `第 ${show.currentEp}/${show.totalEp} 集`
-              : show.currentEp > 0
-                ? `第 ${show.currentEp} 集`
-                : '追剧中'
-            : show.totalEp > 0
-              ? `全 ${show.totalEp} 集`
-              : '';
+          item.totalEp > 0 ? Math.min(100, Math.round((item.currentEp / item.totalEp) * 100)) : 0;
+        const subParts = [item.year, CAT_LABELS[item.category]];
+        if (isSeriesWatching && (item.currentEp > 0 || item.totalEp > 0)) {
+          subParts.push(item.totalEp > 0 ? `${item.currentEp}/${item.totalEp}集` : `第${item.currentEp}集`);
+        }
+        const topLeft =
+          item.category === 'movie'
+            ? `<span class="wall-pill">🎟️ ${esc(item.hall || '电影')}</span>`
+            : item.status === 'watching'
+              ? `<span class="wall-pill watching">在看</span>`
+              : `<span></span>`;
         return `
-          <article class="show-card" data-show-id="${escapeHtml(show.id)}">
-            <div class="poster-frame">
-              ${renderPosterInnerHtml(show)}
-              <div class="poster-top-overlay">
-                <span class="status-badge ${escapeHtml(show.status)}">${STATUS_LABELS[show.status]}</span>
-                ${show.rating > 0 ? `<span class="rating-badge">★ ${formatRating(show.rating)}</span>` : ''}
-              </div>
-              ${
-                epText || (show.status === 'watching' && show.totalEp > 0)
-                  ? `
-                <div class="poster-bottom-overlay">
-                  ${epText ? `<div class="ep-pill">${escapeHtml(epText)}</div>` : ''}
-                  ${show.status === 'watching' && show.totalEp > 0 ? `<div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>` : ''}
-                </div>`
-                  : ''
-              }
+          <article class="wall-card" data-work-id="${esc(item.id)}">
+            ${posterImgHtml(item)}
+            <div class="wall-card-top">
+              ${topLeft}
+              ${item.rating > 0 ? `<span class="wall-pill rating">★ ${fmtStar(item.rating)}</span>` : ''}
             </div>
-            <div class="card-body">
-              <h3 class="card-title">${escapeHtml(show.title)}</h3>
-              <div class="card-meta-row">
-                <span>${CATEGORY_LABELS[show.category]}${show.year ? ` · ${escapeHtml(show.year)}` : ''}</span>
-                ${show.status === 'watching' ? `<button type="button" class="quick-ep-btn" data-quick-plus="${escapeHtml(show.id)}">+1</button>` : ''}
+            <div class="wall-scrim">
+              <h3 class="wall-title">${esc(item.title)}</h3>
+              <div class="wall-meta-row">
+                <span class="wall-sub">${esc(subParts.filter(Boolean).join(' · '))}</span>
+                ${isSeriesWatching ? `<button type="button" class="quick-ep-pill" data-quick-ep="${esc(item.id)}">+1</button>` : ''}
               </div>
+              ${isSeriesWatching && item.totalEp > 0 ? `<div class="wall-progress"><div class="wall-progress-fill" style="width:${pct}%"></div></div>` : ''}
             </div>
           </article>
         `;
@@ -478,303 +583,686 @@ function renderShows() {
       .join('');
   }
 
-  // Attach graceful image error fallbacks (handles both async error and already-failed cached images)
-  container.querySelectorAll('img.poster-img').forEach((img) => {
-    const applyFallback = () => {
-      const title = img.dataset.fallbackTitle || '';
-      const cat = img.dataset.fallbackCat || 'tv';
-      const div = document.createElement('div');
-      div.className = `poster-fallback cat-${cat}`;
-      div.innerHTML = `<div class="poster-fallback-initial">${escapeHtml(title.slice(0, 1) || '?')}</div><div class="poster-fallback-title">${escapeHtml(title)}</div>`;
-      img.replaceWith(div);
-    };
-    if (img.complete && img.naturalWidth === 0) {
-      applyFallback();
-    } else {
-      img.addEventListener('error', applyFallback, { once: true });
-    }
-  });
+  attachImgFallbacks(grid);
 }
 
-function renderAll() {
-  updateBadgesAndStats();
-  renderShows();
-  if (state.selectedShowId) {
-    const stillExists = state.dataset.items.find((s) => s.id === state.selectedShowId);
-    if (stillExists && !$('detail-modal').classList.contains('hidden')) {
-      renderDetailModal(stillExists);
-    }
+// ==================== VIEW 2: 票根 (电影专属：票夹 + 实体票) ====================
+function renderMovieTicketCardHtml(movie) {
+  const starHtml = movie.rating > 0 ? `<span class="ticket-star">★ ${fmtStar(movie.rating)}</span>` : '';
+  const venue = movie.cinema || (movie.channel === 'cinema' ? '影院' : '线上观影');
+  const stubExtra = [
+    movie.price > 0 ? fmtPrice(movie.price) : '',
+    movie.companions?.length ? `与 ${movie.companions.join('·')}` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  const barcode = generateBarcodeSvg(movie.ticketCode || movie.id);
+  const runtimeMeta = [
+    movie.runtime > 0 ? `${movie.runtime} 分钟` : '',
+    movie.tags?.slice(0, 2).join(' / '),
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  if (movie.ticketStyle === 'frame') {
+    return `
+      <article class="ticket-card style-frame" data-work-id="${esc(movie.id)}">
+        <div class="ticket-sprockets"></div>
+        <div class="ticket-frame-top">
+          <div class="ticket-mini-poster">${posterImgHtml(movie)}</div>
+          <div class="ticket-frame-body">
+            <div class="ticket-row-top">
+              <span class="ticket-kicker">FRAME // ${esc(movie.ticketCode || 'MV-0001')}</span>
+              ${starHtml}
+            </div>
+            <h3 class="ticket-title">${esc(movie.title)}</h3>
+            ${movie.originalTitle ? `<div class="ticket-orig">${esc(movie.originalTitle)}</div>` : ''}
+            <div class="ticket-meta-chips">
+              <span>${esc(venue)}</span>
+              ${runtimeMeta ? `<span>· ${esc(runtimeMeta)}</span>` : ''}
+            </div>
+          </div>
+        </div>
+        <div class="ticket-notch-l"></div>
+        <div class="ticket-notch-r"></div>
+        <div class="ticket-tear-line"></div>
+        <div class="ticket-stub-footer">
+          <div class="ticket-stub-left">
+            <span class="ticket-venue">${esc(movie.hall || '普通厅')}</span>
+            ${stubExtra ? `<span class="ticket-stub-extra">${esc(stubExtra)}</span>` : ''}
+          </div>
+          ${barcode}
+        </div>
+        <div class="ticket-sprockets" style="margin:0 14px 8px"></div>
+      </article>
+    `;
   }
+
+  // Default Style A: Poster-Blend Ticket (Screenshot 4 top card)
+  return `
+    <article class="ticket-card style-blend" data-work-id="${esc(movie.id)}">
+      <div class="ticket-blend-top">
+        <div class="ticket-blend-poster-wrap">${posterImgHtml(movie)}</div>
+        <div class="ticket-blend-body">
+          <div>
+            <div class="ticket-row-top">
+              <span class="ticket-kicker">${esc(movie.hall || '普通厅')}${movie.year ? ` · ${esc(movie.year)}` : ''}</span>
+              ${starHtml}
+            </div>
+            <h3 class="ticket-title">${esc(movie.title)}</h3>
+            ${movie.originalTitle ? `<div class="ticket-orig">${esc(movie.originalTitle)}</div>` : ''}
+          </div>
+          <div class="ticket-meta-chips">
+            ${runtimeMeta ? `<span>${esc(runtimeMeta)}</span>` : `<span>${esc(movie.ticketCode)}</span>`}
+          </div>
+        </div>
+      </div>
+      <div class="ticket-notch-l"></div>
+      <div class="ticket-notch-r"></div>
+      <div class="ticket-tear-line"></div>
+      <div class="ticket-stub-footer">
+        <div class="ticket-stub-left">
+          <span class="ticket-venue">${esc(venue)}</span>
+          ${stubExtra ? `<span class="ticket-stub-extra">${esc(stubExtra)}</span>` : ''}
+        </div>
+        ${barcode}
+      </div>
+    </article>
+  `;
 }
 
-// Navigation
-function switchTab(tab) {
-  state.activeTab = tab;
-  document.querySelectorAll('.nav-item').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.tab === tab);
-  });
+function renderTickets() {
+  const isPhysical = state.ticketSub === 'physical';
+  $('tickets-wallet-panel').classList.toggle('hidden', isPhysical);
+  $('tickets-physical-panel').classList.toggle('hidden', !isPhysical);
 
-  const isSettings = tab === 'settings';
-  $('view-library').classList.toggle('hidden', isSettings);
-  $('view-settings').classList.toggle('hidden', !isSettings);
-  $('all-status-chips').classList.toggle('hidden', tab !== 'all');
-
-  const subtitles = {
-    watching: '当前正在追的作品',
-    watched: '已经看过的收藏记录',
-    all: '全部电视剧 · 动漫 · 动画片',
-    settings: '统计 · 私有仓库同步 · 备份',
-  };
-  $('topbar-subtitle').textContent = subtitles[tab] || '个人追剧收藏';
-
-  if (!isSettings) {
-    renderAll();
-  } else {
-    updateBadgesAndStats();
-    updateSyncUI();
+  if (isPhysical) {
+    renderPhysicalTickets();
+    return;
   }
-  window.scrollTo({ top: 0, behavior: 'instant' });
-}
 
-// Quick +1 Episode
-async function incrementEpisode(id, delta = 1) {
-  const show = state.dataset.items.find((s) => s.id === id);
-  if (!show) return;
-  let nextEp = Math.max(0, (show.currentEp || 0) + delta);
-  if (show.totalEp > 0 && nextEp > show.totalEp) nextEp = show.totalEp;
-  show.currentEp = nextEp;
-  show.updatedAt = new Date().toISOString();
-  await persistAndMaybeSync(`Update progress: ${show.title} EP ${nextEp}`);
-
-  if (delta > 0 && show.totalEp > 0 && nextEp >= show.totalEp && show.status === 'watching') {
-    showToast(`《${show.title}》已看到最后一集！`, '标为看过', async () => {
-      show.status = 'watched';
-      show.updatedAt = new Date().toISOString();
-      await persistAndMaybeSync(`Finished: ${show.title}`);
-      showToast(`已移入「看过」`);
-    }, 4500);
-  }
-}
-
-// Detail Modal
-function openDetailModal(id) {
-  const show = state.dataset.items.find((s) => s.id === id);
-  if (!show) return;
-  state.selectedShowId = id;
-  renderDetailModal(show);
-  $('detail-modal').classList.remove('hidden');
-  document.body.style.overflow = 'hidden';
-  try {
-    if (!window.history.state || window.history.state.modal !== 'detail') {
-      window.history.pushState({ modal: 'detail' }, '');
-    }
-  } catch {}
-}
-
-function renderDetailModal(show) {
-  const heroBg = $('detail-hero-bg');
-  heroBg.style.backgroundImage = isSafeImageSrc(show.poster)
-    ? `url("${show.poster.replace(/"/g, '%22')}")`
-    : 'linear-gradient(135deg, #27324a, #111520)';
-
-  const posterWrap = $('detail-poster-wrap');
-  posterWrap.innerHTML = renderPosterInnerHtml(show);
-  const img = posterWrap.querySelector('img.poster-img');
-  if (img) {
-    img.addEventListener(
-      'error',
-      () => {
-        const div = document.createElement('div');
-        div.className = `poster-fallback cat-${show.category || 'tv'}`;
-        div.innerHTML = `<div class="poster-fallback-initial">${escapeHtml(show.title.slice(0, 1))}</div>`;
-        img.replaceWith(div);
-      },
-      { once: true }
+  const q = state.searchQuery.trim().toLowerCase();
+  let movies = state.dataset.items.filter((x) => x.category === 'movie');
+  if (q) {
+    movies = movies.filter((x) =>
+      [x.title, x.originalTitle, x.cinema, x.hall, x.year, x.summary].join(' ').toLowerCase().includes(q)
     );
   }
 
-  $('detail-badges').innerHTML = `
-    <span class="status-badge ${escapeHtml(show.status)}">${STATUS_LABELS[show.status]}</span>
-    <span class="detail-cat-pill">${CATEGORY_LABELS[show.category]}</span>
-  `;
-  $('detail-title').textContent = show.title;
-  $('detail-orig-title').textContent = show.originalTitle || '';
-  $('detail-orig-title').classList.toggle('hidden', !show.originalTitle);
+  const container = $('ticket-groups-container');
+  const empty = $('tickets-empty');
 
-  const metaParts = [show.year, show.region, show.totalEp > 0 ? `共 ${show.totalEp} 集` : '']
-    .filter(Boolean);
-  $('detail-meta-line').textContent = metaParts.join(' · ');
+  if (movies.length === 0) {
+    container.innerHTML = '';
+    empty.classList.remove('hidden');
+    return;
+  }
+  empty.classList.add('hidden');
 
-  // Status buttons
-  $('detail-status-switch')
-    .querySelectorAll('[data-set-status]')
-    .forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.setStatus === show.status);
-    });
+  // Group movies by release year (strictly no watch date!)
+  const groups = new Map();
+  for (const m of movies) {
+    const key = m.year || '未标年份';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(m);
+  }
 
-  // Episode readout
-  $('detail-ep-readout').textContent =
-    show.totalEp > 0 ? `${show.currentEp} / ${show.totalEp} 集` : `第 ${show.currentEp} 集`;
+  const sortedKeys = [...groups.keys()].sort((a, b) => {
+    const na = parseInt(a, 10) || 0;
+    const nb = parseInt(b, 10) || 0;
+    return nb - na;
+  });
 
-  // Rating controls
-  $('detail-rating-text').textContent =
-    show.rating > 0 ? `${formatRating(show.rating)} / 10` : '未评分';
-  $('detail-stars').innerHTML = renderStarsHtml(show.rating, true);
-  $('detail-rating-slider').value = String(show.rating || 0);
+  // Auto-expand first group when total movies <= 4 so first-time users immediately see multiple styles
+  if (state.expandedTicketGroups.size === 0 && movies.length <= 4 && sortedKeys.length > 0) {
+    state.expandedTicketGroups.add(sortedKeys[0]);
+  }
 
-  // Tags
-  const tagsBlock = $('detail-tags-block');
-  if (show.tags && show.tags.length > 0) {
-    tagsBlock.innerHTML = show.tags
-      .map((t) => `<span class="tag-pill"># ${escapeHtml(t)}</span>`)
+  container.innerHTML = sortedKeys
+    .map((yearKey) => {
+      const list = groups.get(yearKey);
+      const isExpanded = state.expandedTicketGroups.has(yearKey) || list.length <= 1;
+      const visibleList = isExpanded ? list : [list[0]];
+      const stackCls = !isExpanded && list.length > 1 ? 'ticket-deck stacked' : 'ticket-deck';
+      const toggleBtn =
+        list.length > 1
+          ? `<button type="button" class="ticket-toggle-btn" data-toggle-ticket-group="${esc(yearKey)}">${isExpanded ? '收起 ⌃' : '展开票叠 ⌄'}</button>`
+          : '';
+      return `
+        <section class="ticket-group">
+          <div class="ticket-group-head">
+            <div class="ticket-group-left">
+              <span class="ticket-year-label">${esc(yearKey)}</span>
+              <span class="ticket-count-label">${list.length} 张</span>
+            </div>
+            ${toggleBtn}
+          </div>
+          <div class="${stackCls}">
+            ${visibleList.map(renderMovieTicketCardHtml).join('')}
+          </div>
+        </section>
+      `;
+    })
+    .join('');
+
+  attachImgFallbacks(container);
+}
+
+function renderPhysicalTickets() {
+  const list = state.dataset.physicalTickets || [];
+  const grid = $('physical-tickets-grid');
+  const empty = $('physical-empty');
+
+  if (list.length === 0) {
+    grid.innerHTML = '';
+    empty.classList.remove('hidden');
+    return;
+  }
+  empty.classList.add('hidden');
+
+  grid.innerHTML = list
+    .map(
+      (pt) => `
+      <article class="physical-card">
+        <div class="physical-photo-wrap">
+          ${isSafeImg(pt.image) ? `<img src="${esc(pt.image)}" alt="${esc(pt.title)}">` : `<div class="poster-fallback"><div class="poster-fallback-big">🎟️</div></div>`}
+        </div>
+        <div class="physical-card-info">
+          <div class="physical-card-head">
+            <span class="physical-card-title">${esc(pt.title || '纸质票根')}</span>
+            ${pt.rating > 0 ? `<span class="list-rate">★ ${fmtStar(pt.rating)}</span>` : ''}
+          </div>
+          <div class="physical-card-sub">
+            <span>${esc([pt.cinema, pt.hall, pt.price > 0 ? fmtPrice(pt.price) : ''].filter(Boolean).join(' · ') || '实体票')}</span>
+            <button type="button" class="physical-del-btn" data-del-physical="${esc(pt.id)}">删除</button>
+          </div>
+        </div>
+      </article>
+    `
+    )
+    .join('');
+}
+
+// ==================== VIEW 3: 统计 (概览 + 色彩光谱墙 + 账本，不含日期) ====================
+function computeHours(items) {
+  let mins = 0;
+  for (const x of items) {
+    const rw = Math.max(1, Number(x.rewatchCount) || 1);
+    if (x.category === 'movie') {
+      if (x.status === 'watched') mins += (Number(x.runtime) || 115) * rw;
+    } else {
+      const eps = x.status === 'watched' ? x.totalEp || x.currentEp || 1 : x.currentEp || 0;
+      const perEp = Number(x.runtime) || (x.category === 'tv' ? 45 : 24);
+      mins += eps * perEp * rw;
+    }
+  }
+  return Math.round(mins / 60);
+}
+
+function getScopedStatsItems() {
+  const watchedOrWatching = state.dataset.items.filter((x) => x.status !== 'wish');
+  if (state.statsScope === '电影') return watchedOrWatching.filter((x) => x.category === 'movie');
+  if (state.statsScope === '剧集') return watchedOrWatching.filter((x) => x.category !== 'movie');
+  return watchedOrWatching;
+}
+
+function renderStats() {
+  const isLedger = state.statsSub === 'ledger';
+  $('stats-overview-panel').classList.toggle('hidden', isLedger);
+  $('stats-ledger-panel').classList.toggle('hidden', !isLedger);
+
+  if (isLedger) {
+    renderLedger();
+    return;
+  }
+
+  const scoped = getScopedStatsItems();
+  const hours = computeHours(scoped);
+  $('btn-stats-scope').textContent = state.statsScope;
+  $('stats-hero-sub').innerHTML = `累计共看 <strong>${scoped.length}</strong> 部作品，累计 <strong>${hours}</strong> 小时`;
+
+  // Color Spectrum Wall
+  const wall = $('spectrum-wall');
+  if (scoped.length === 0) {
+    wall.innerHTML = `<div class="spectrum-empty">收藏作品后将自动生成你的专属海报色彩光谱墙</div>`;
+  } else {
+    const mainStripes = scoped
+      .map((x) => `<div class="spectrum-stripe" style="background:${esc(x.posterColor || fallbackColorsForTitle(x.title)[0])}" title="${esc(x.title)}"></div>`)
       .join('');
-    tagsBlock.classList.remove('hidden');
-  } else {
-    tagsBlock.classList.add('hidden');
+    const accentStripes = scoped
+      .map((x) => `<div class="spectrum-stripe" style="background:${esc(x.posterAccent || fallbackColorsForTitle(x.title)[1])}"></div>`)
+      .join('');
+    wall.innerHTML = `<div class="spectrum-main-row">${mainStripes}</div><div class="spectrum-accent-row">${accentStripes}</div>`;
   }
 
-  $('detail-summary').textContent = show.summary || '暂无情节介绍，点击下方「编辑信息」可补充或联网自动获取。';
+  // Hero Big Counters
+  const allNonWish = state.dataset.items.filter((x) => x.status !== 'wish');
+  const movieCnt = allNonWish.filter((x) => x.category === 'movie').length;
+  const seriesCnt = allNonWish.filter((x) => x.category !== 'movie').length;
+  const cinemaVisits =
+    allNonWish
+      .filter((x) => x.channel === 'cinema')
+      .reduce((sum, x) => sum + Math.max(1, Number(x.rewatchCount) || 1), 0) +
+    (state.dataset.physicalTickets?.length || 0);
 
-  const notesBlock = $('detail-notes-block');
-  if (show.notes) {
-    $('detail-notes').textContent = show.notes;
-    notesBlock.classList.remove('hidden');
+  $('cnt-movies').textContent = String(movieCnt);
+  $('cnt-series').textContent = String(seriesCnt);
+  $('cnt-cinema').textContent = String(cinemaVisits);
+
+  // Companions Ranking
+  const counts = new Map();
+  for (const x of allNonWish) {
+    for (const c of x.companions || []) {
+      counts.set(c, (counts.get(c) || 0) + 1);
+    }
+  }
+  const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+  const compEl = $('companions-rank-list');
+  if (ranked.length === 0) {
+    compEl.innerHTML = `<div class="companion-empty-text">没有同行记录</div>`;
   } else {
-    notesBlock.classList.add('hidden');
+    compEl.innerHTML = ranked
+      .map(
+        ([name, count]) => `
+        <div class="companion-row">
+          <span class="companion-name">${esc(name)}</span>
+          <span class="companion-count">一起看 ${count} 部</span>
+        </div>
+      `
+      )
+      .join('');
+  }
+}
+
+function renderLedger() {
+  const entries = [];
+  for (const m of state.dataset.items) {
+    if (Number(m.price) > 0) {
+      entries.push({
+        title: m.title,
+        hall: m.hall || '普通厅',
+        cinema: m.cinema || (m.channel === 'cinema' ? '影院' : '线上'),
+        price: Number(m.price),
+      });
+    }
+  }
+  for (const pt of state.dataset.physicalTickets || []) {
+    if (Number(pt.price) > 0) {
+      entries.push({
+        title: `${pt.title}（实体票）`,
+        hall: pt.hall || '普通厅',
+        cinema: pt.cinema || '影院',
+        price: Number(pt.price),
+      });
+    }
   }
 
-  $('detail-timestamps').textContent = `更新于 ${formatDateShort(show.updatedAt)}`;
+  const total = entries.reduce((s, e) => s + e.price, 0);
+  const avg = entries.length ? total / entries.length : 0;
+
+  $('ledger-total').textContent = fmtPrice(total);
+  $('ledger-avg').textContent = fmtPrice(avg);
+  $('ledger-count').textContent = `${entries.length} 张`;
+
+  // Hall breakdown
+  const hallTotals = new Map();
+  for (const e of entries) {
+    hallTotals.set(e.hall, (hallTotals.get(e.hall) || 0) + e.price);
+  }
+  const hallArr = [...hallTotals.entries()].sort((a, b) => b[1] - a[1]);
+  const maxVal = hallArr.length ? hallArr[0][1] : 1;
+
+  $('ledger-hall-bars').innerHTML =
+    hallArr.length === 0
+      ? `<div class="companion-empty-text">记录电影票价后将自动统计各影厅支出</div>`
+      : hallArr
+          .map(
+            ([hall, sum]) => `
+          <div class="hall-bar-row">
+            <div class="hall-bar-top"><span>${esc(hall)}</span><strong>${fmtPrice(sum)}</strong></div>
+            <div class="hall-bar-track"><div class="hall-bar-fill" style="width:${Math.max(8, Math.round((sum / maxVal) * 100))}%"></div></div>
+          </div>
+        `
+          )
+          .join('');
+
+  $('ledger-items-list').innerHTML =
+    entries.length === 0
+      ? `<div class="companion-empty-text">暂无购票消费记录</div>`
+      : entries
+          .map(
+            (e) => `
+          <div class="ledger-item">
+            <div>
+              <div class="ledger-item-title">${esc(e.title)}</div>
+              <div class="ledger-item-meta">${esc(e.cinema)} · ${esc(e.hall)}</div>
+            </div>
+            <span class="ledger-item-price">${fmtPrice(e.price)}</span>
+          </div>
+        `
+          )
+          .join('');
+}
+
+// ==================== FILTER PICKER BOTTOM SHEET ====================
+function openFilterPicker(key) {
+  const items = state.dataset.items;
+  let title = '筛选';
+  let options = [];
+
+  if (key === 'rating') {
+    title = '按个人评分筛选';
+    options = [
+      { value: 'all', label: '全部评分' },
+      { value: '5', label: '5.0 满分' },
+      { value: '4.5', label: '4.5★ 及以上' },
+      { value: '4', label: '4.0★ 及以上' },
+      { value: '3', label: '3.0★ 及以上' },
+      { value: 'unrated', label: '尚未评分' },
+    ];
+  } else if (key === 'year') {
+    title = '按作品上映 / 首播年份';
+    const years = [...new Set(items.map((x) => x.year).filter(Boolean))].sort((a, b) => b.localeCompare(a));
+    options = [{ value: 'all', label: '全部年份' }, ...years.map((y) => ({ value: y, label: `${y} 年` }))];
+  } else if (key === 'category') {
+    title = '按作品类型筛选';
+    options = [
+      { value: 'all', label: '全部类型' },
+      { value: 'movie', label: '电影（含票根）' },
+      { value: 'tv', label: '电视剧' },
+      { value: 'anime', label: '动漫' },
+      { value: 'cartoon', label: '动画片' },
+    ];
+  } else if (key === 'channel') {
+    title = '按观影渠道 / 影厅筛选';
+    options = [
+      { value: 'all', label: '全部渠道' },
+      { value: 'cinema', label: '线下影院' },
+      { value: 'online', label: '线上观影' },
+      { value: 'IMAX', label: 'IMAX' },
+      { value: '巨幕厅', label: '巨幕厅' },
+      { value: '3D', label: '3D' },
+      { value: '4D', label: '4D' },
+      { value: '杜比厅', label: '杜比厅' },
+    ];
+  } else if (key === 'genre') {
+    title = '按流派标签筛选';
+    const tags = [...new Set(items.flatMap((x) => x.tags || []).filter(Boolean))];
+    options = [{ value: 'all', label: '全部流派' }, ...tags.map((t) => ({ value: t, label: t }))];
+  }
+
+  $('filter-sheet-title').textContent = title;
+  const box = $('filter-sheet-options');
+  box.innerHTML = options
+    .map(
+      (opt) =>
+        `<button type="button" class="picker-chip ${state.filters[key] === opt.value ? 'active' : ''}" data-pick-fk="${esc(key)}" data-pick-fv="${esc(opt.value)}">${esc(opt.label)}</button>`
+    )
+    .join('');
+
+  $('filter-sheet-modal').classList.remove('hidden');
+}
+
+// ==================== DETAIL MODAL ====================
+function openDetailModal(id) {
+  const item = state.dataset.items.find((x) => x.id === id);
+  if (!item) return;
+  state.selectedWorkId = id;
+  renderDetailModal(item);
+  $('detail-modal').classList.remove('hidden');
+  document.body.style.overflow = 'hidden';
+}
+
+function renderDetailModal(item) {
+  const isMovie = item.category === 'movie';
+  $('detail-hero-bg').style.backgroundImage = isSafeImg(item.poster)
+    ? `url("${item.poster.replace(/"/g, '%22')}")`
+    : `linear-gradient(135deg,${item.posterColor},${item.posterAccent})`;
+
+  const posterBox = $('detail-poster-box');
+  posterBox.innerHTML = posterImgHtml(item);
+  attachImgFallbacks(posterBox);
+
+  $('detail-badges').innerHTML = `
+    <span class="wall-pill">${CAT_LABELS[item.category]}</span>
+    <span class="wall-pill ${item.status === 'watching' ? 'watching' : ''}">${STATUS_LABELS[item.status]}</span>
+  `;
+  $('detail-title').textContent = item.title;
+  $('detail-orig').textContent = item.originalTitle || '';
+  $('detail-orig').classList.toggle('hidden', !item.originalTitle);
+
+  const metaParts = [
+    item.year,
+    item.region,
+    isMovie && item.runtime ? `${item.runtime} 分钟` : !isMovie && item.totalEp ? `共 ${item.totalEp} 集` : '',
+    item.rewatchCount > 1 ? `已看 ${item.rewatchCount} 遍` : '',
+  ].filter(Boolean);
+  $('detail-meta').textContent = metaParts.join(' · ');
+
+  // Movie Ticket Preview vs Series Episode Stepper
+  $('detail-movie-ticket-block').classList.toggle('hidden', !isMovie);
+  if (isMovie) {
+    const preview = $('detail-ticket-preview');
+    preview.innerHTML = renderMovieTicketCardHtml(item);
+    attachImgFallbacks(preview);
+  }
+
+  $('seg-watching-btn').classList.toggle('hidden', isMovie);
+  $('detail-status-seg')
+    .querySelectorAll('[data-set-status]')
+    .forEach((b) => b.classList.toggle('active', b.dataset.setStatus === item.status));
+
+  $('detail-ep-row').classList.toggle('hidden', isMovie);
+  $('detail-ep-text').textContent =
+    item.totalEp > 0 ? `${item.currentEp} / ${item.totalEp} 集` : `第 ${item.currentEp} 集`;
+
+  const movieMetaParts = [
+    item.channel === 'cinema' ? '线下影院' : '线上观影',
+    item.hall,
+    item.cinema,
+    item.price > 0 ? fmtPrice(item.price) : '',
+    item.companions?.length ? `与 ${item.companions.join('·')}` : '',
+  ].filter(Boolean);
+  $('detail-movie-meta-row').classList.toggle('hidden', !isMovie || movieMetaParts.length === 0);
+  $('detail-movie-meta-val').textContent = movieMetaParts.join(' · ');
+
+  // 5-Star Rating
+  $('detail-rating-val').textContent = item.rating > 0 ? `★ ${fmtStar(item.rating)} / 5.0` : '未评分';
+  $('detail-stars').innerHTML = renderStarsHtml(item.rating, true);
+  $('detail-rating-slider').value = String(item.rating || 0);
+
+  // Genres
+  const gWrap = $('detail-genres');
+  if (item.tags && item.tags.length > 0) {
+    gWrap.innerHTML = item.tags.map((t) => `<span class="tag-item"># ${esc(t)}</span>`).join('');
+    gWrap.classList.remove('hidden');
+  } else {
+    gWrap.classList.add('hidden');
+  }
+
+  $('detail-summary').textContent = item.summary || '暂无情节介绍，点击下方「编辑信息」可补充或联网自动获取。';
+
+  if (item.notes) {
+    $('detail-notes').textContent = item.notes;
+    $('detail-notes-wrap').classList.remove('hidden');
+  } else {
+    $('detail-notes-wrap').classList.add('hidden');
+  }
 }
 
 function closeDetailModal() {
   $('detail-modal').classList.add('hidden');
-  state.selectedShowId = null;
-  if ($('editor-modal').classList.contains('hidden')) {
-    document.body.style.overflow = '';
+  state.selectedWorkId = null;
+  if ($('editor-modal').classList.contains('hidden')) document.body.style.overflow = '';
+}
+
+// ==================== ADD / EDIT WORK MODAL ====================
+function syncEditorCategoryUI(cat) {
+  $('f-category').value = cat;
+  $('editor-cat-pills')
+    .querySelectorAll('[data-pick-cat]')
+    .forEach((b) => b.classList.toggle('active', b.dataset.pickCat === cat));
+
+  const isMovie = cat === 'movie';
+  $('movie-extra-fields').classList.toggle('hidden', !isMovie);
+  $('series-extra-fields').classList.toggle('hidden', isMovie);
+
+  const watchingOpt = $('f-status').querySelector('option[value="watching"]');
+  if (watchingOpt) watchingOpt.disabled = isMovie;
+  if (isMovie && $('f-status').value === 'watching') {
+    $('f-status').value = 'watched';
   }
 }
 
-// Editor Modal (Add / Edit)
 function updateEditorPosterPreview(url) {
   const box = $('editor-poster-preview');
-  if (isSafeImageSrc(url)) {
-    box.innerHTML = `<img src="${escapeHtml(url)}" alt="海报预览" referrerpolicy="no-referrer">`;
-    const img = box.querySelector('img');
-    img.addEventListener(
+  if (isSafeImg(url)) {
+    box.innerHTML = `<img src="${esc(url)}" alt="预览" referrerpolicy="no-referrer">`;
+    box.querySelector('img')?.addEventListener(
       'error',
       () => {
-        box.innerHTML = `<span class="poster-placeholder-text">图片无法加载</span>`;
+        box.innerHTML = `<span>图片无法加载</span>`;
       },
       { once: true }
     );
   } else {
-    box.innerHTML = `<span class="poster-placeholder-text">海报预览</span>`;
+    box.innerHTML = `<span>海报预览</span>`;
   }
 }
 
-function updateEditorRatingDisplay(val) {
-  const num = Number(val) || 0;
-  $('field-rating').value = String(num);
-  $('editor-rating-label').textContent = num > 0 ? `${formatRating(num)} 分` : '未评分';
-  $('editor-stars-preview').innerHTML = renderStarsHtml(num, false);
-  document.querySelectorAll('[data-quick-score]').forEach((btn) => {
-    btn.classList.toggle('active', Number(btn.dataset.quickScore) === num);
+function updateEditorRatingUI(val) {
+  const n = Number(val) || 0;
+  $('f-rating').value = String(n);
+  $('editor-rating-text').textContent = n > 0 ? `★ ${fmtStar(n)}` : '未评分';
+  $('editor-stars-preview').innerHTML = renderStarsHtml(n, false);
+  document.querySelectorAll('[data-qrate]').forEach((b) => {
+    b.classList.toggle('active', Number(b.dataset.qrate) === n);
   });
 }
 
-function openEditorModal(show = null) {
-  const isEdit = Boolean(show);
-  $('editor-modal-title').textContent = isEdit ? '编辑剧集信息' : '添加收藏';
+function openEditorModal(item = null, presetCategory = null) {
+  const isEdit = Boolean(item);
+  $('editor-title').textContent = isEdit ? '编辑作品' : '添加收藏';
   $('btn-editor-delete').classList.toggle('hidden', !isEdit);
 
-  // Reset online search pane
-  $('online-search-input').value = show ? show.title : '';
+  $('online-search-input').value = item ? item.title : '';
   $('online-search-results').innerHTML = '';
   $('online-search-results').classList.add('hidden');
   $('online-search-status').classList.add('hidden');
   state.onlineResults = [];
 
-  const defaultStatus =
-    state.activeTab === 'watched' ? 'watched' : state.activeTab === 'watching' ? 'watching' : 'watching';
-  const defaultCat = state.categoryFilter !== 'all' ? state.categoryFilter : 'tv';
+  const cat = item
+    ? item.category
+    : presetCategory || (state.activeTab === 'tickets' ? 'movie' : state.libSub === 'watching' ? 'tv' : 'movie');
 
-  $('field-id').value = show ? show.id : '';
-  $('field-source-id').value = show ? show.sourceId || '' : '';
-  $('field-title').value = show ? show.title : '';
-  $('field-orig-title').value = show ? show.originalTitle || '' : '';
-  $('field-category').value = show ? show.category : defaultCat;
-  $('field-status').value = show ? show.status : defaultStatus;
-  $('field-poster').value = show ? show.poster || '' : '';
-  $('field-current-ep').value = String(show ? show.currentEp || 0 : 0);
-  $('field-total-ep').value = String(show ? show.totalEp || 0 : 0);
-  $('field-year').value = show ? show.year || '' : '';
-  $('field-region').value = show ? show.region || '' : '';
-  $('field-tags').value = show && show.tags ? show.tags.join(' ') : '';
-  $('field-summary').value = show ? show.summary || '' : '';
-  $('field-notes').value = show ? show.notes || '' : '';
+  $('f-id').value = item ? item.id : '';
+  $('f-source-id').value = item ? item.sourceId || '' : '';
+  $('f-color').value = item ? item.posterColor || '' : '';
+  $('f-accent').value = item ? item.posterAccent || '' : '';
+  $('f-poster').value = item ? item.poster || '' : '';
+  $('f-title').value = item ? item.title : '';
+  $('f-orig-title').value = item ? item.originalTitle || '' : '';
+  $('f-status').value = item
+    ? item.status
+    : cat === 'movie'
+      ? 'watched'
+      : state.libSub === 'watching'
+        ? 'watching'
+        : 'watched';
+  $('f-year').value = item ? item.year || '' : '';
+  $('f-channel').value = item ? item.channel || 'cinema' : cat === 'movie' ? 'cinema' : 'online';
+  $('f-hall').value = item ? item.hall || '普通厅' : '普通厅';
+  $('f-cinema').value = item ? item.cinema || '' : '';
+  $('f-price').value = item && item.price > 0 ? String(item.price) : '';
+  $('f-ticket-style').value = item ? item.ticketStyle || 'blend' : 'blend';
+  $('f-runtime-movie').value = String(item ? item.runtime || 115 : 115);
+  $('f-cur-ep').value = String(item ? item.currentEp || 0 : 0);
+  $('f-tot-ep').value = String(item ? item.totalEp || 0 : 0);
+  $('f-runtime-series').value = String(item ? item.runtime || (cat === 'tv' ? 45 : 24) : cat === 'tv' ? 45 : 24);
+  $('f-companions').value = item && item.companions ? item.companions.join(' ') : '';
+  $('f-rewatch').value = String(item ? item.rewatchCount || 1 : 1);
+  $('f-region').value = item ? item.region || '' : '';
+  $('f-tags').value = item && item.tags ? item.tags.join(' ') : '';
+  $('f-summary').value = item ? item.summary || '' : '';
+  $('f-notes').value = item ? item.notes || '' : '';
 
-  updateEditorPosterPreview(show ? show.poster : '');
-  updateEditorRatingDisplay(show ? show.rating : 0);
+  syncEditorCategoryUI(cat);
+  updateEditorPosterPreview(item ? item.poster : '');
+  updateEditorRatingUI(item ? item.rating : 0);
 
   $('editor-modal').classList.remove('hidden');
   document.body.style.overflow = 'hidden';
-  try {
-    if (!window.history.state || window.history.state.modal !== 'editor') {
-      window.history.pushState({ modal: 'editor' }, '');
-    }
-  } catch {}
 }
 
 function closeEditorModal() {
   $('editor-modal').classList.add('hidden');
-  if ($('detail-modal').classList.contains('hidden')) {
-    document.body.style.overflow = '';
-  }
+  if ($('detail-modal').classList.contains('hidden')) document.body.style.overflow = '';
 }
 
-async function handleSaveShowForm(e) {
+async function handleSaveWork(e) {
   e.preventDefault();
-  const title = $('field-title').value.trim();
+  const title = $('f-title').value.trim();
   if (!title) {
-    showToast('请先填写剧名');
-    $('field-title').focus();
+    showToast('请填写片名 / 剧名');
+    $('f-title').focus();
     return;
   }
 
-  const existingId = $('field-id').value.trim();
-  const existing = existingId
-    ? state.dataset.items.find((s) => s.id === existingId)
-    : null;
+  const existingId = $('f-id').value.trim();
+  const existing = existingId ? state.dataset.items.find((x) => x.id === existingId) : null;
+  const cat = $('f-category').value;
+  const isMovie = cat === 'movie';
+  const status = $('f-status').value;
 
-  const status = $('field-status').value;
-  let totalEp = Math.max(0, parseInt($('field-total-ep').value, 10) || 0);
-  let currentEp = Math.max(0, parseInt($('field-current-ep').value, 10) || 0);
-  if (status === 'watched' && totalEp > 0 && currentEp === 0) {
-    currentEp = totalEp;
-  }
+  let curEp = isMovie ? 1 : parseInt($('f-cur-ep').value, 10) || 0;
+  const totEp = isMovie ? 1 : parseInt($('f-tot-ep').value, 10) || 0;
+  if (!isMovie && status === 'watched' && totEp > 0 && curEp === 0) curEp = totEp;
+
+  const channel = isMovie ? $('f-channel').value : 'online';
+  const hall = isMovie ? (channel === 'online' ? '线上' : $('f-hall').value) : '线上';
 
   const item = normalizeItem({
     id: existing ? existing.id : undefined,
     title,
-    originalTitle: $('field-orig-title').value,
-    category: $('field-category').value,
+    originalTitle: $('f-orig-title').value,
+    category: cat,
     status,
-    rating: Number($('field-rating').value) || 0,
-    poster: $('field-poster').value.trim(),
-    summary: $('field-summary').value,
-    notes: $('field-notes').value,
-    year: $('field-year').value,
-    region: $('field-region').value,
-    currentEp,
-    totalEp,
-    tags: $('field-tags').value,
-    sourceId: $('field-source-id').value,
+    rating: Number($('f-rating').value) || 0,
+    poster: $('f-poster').value.trim(),
+    posterColor: $('f-color').value || existing?.posterColor,
+    posterAccent: $('f-accent').value || existing?.posterAccent,
+    summary: $('f-summary').value,
+    notes: $('f-notes').value,
+    year: $('f-year').value,
+    region: $('f-region').value,
+    currentEp: curEp,
+    totalEp: totEp,
+    runtime: isMovie
+      ? parseInt($('f-runtime-movie').value, 10) || 115
+      : parseInt($('f-runtime-series').value, 10) || 45,
+    tags: $('f-tags').value,
+    channel,
+    hall,
+    cinema: isMovie ? $('f-cinema').value : '',
+    price: isMovie ? Number($('f-price').value) || 0 : 0,
+    companions: $('f-companions').value,
+    rewatchCount: parseInt($('f-rewatch').value, 10) || 1,
+    ticketStyle: isMovie ? $('f-ticket-style').value : 'blend',
+    ticketCode: existing?.ticketCode,
+    sourceId: $('f-source-id').value,
     createdAt: existing ? existing.createdAt : new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   });
 
+  // Also remember any newly typed companion names
+  for (const c of item.companions) {
+    if (!state.dataset.companionsList.includes(c)) {
+      state.dataset.companionsList.push(c);
+    }
+  }
+
   if (existing) {
-    const idx = state.dataset.items.findIndex((s) => s.id === existing.id);
+    const idx = state.dataset.items.findIndex((x) => x.id === existing.id);
     state.dataset.items[idx] = item;
   } else {
     state.dataset.items.unshift(item);
@@ -782,281 +1270,687 @@ async function handleSaveShowForm(e) {
   }
 
   closeEditorModal();
-  await persistAndMaybeSync(existing ? `Edit: ${item.title}` : `Add: ${item.title}`);
-  showToast(existing ? `已更新《${item.title}》` : `已添加《${item.title}》`);
+  await persistAndSync(existing ? `Edit: ${item.title}` : `Add: ${item.title}`);
+  showToast(existing ? `已更新《${item.title}》` : isMovie ? `已收录电影《${item.title}》并生成票根` : `已添加《${item.title}》`);
 }
 
-async function deleteShowById(id) {
-  const show = state.dataset.items.find((s) => s.id === id);
-  if (!show) return;
+async function deleteWorkById(id) {
+  const item = state.dataset.items.find((x) => x.id === id);
+  if (!item) return;
   const ok = await showConfirm({
     title: '删除这条记录？',
-    message: `确定要删除《${show.title}》吗？删除后本地与私有仓库同步时也会移除这条记录。`,
+    message: `确定删除《${item.title}》吗？同步到私有仓库时也会一并删除。`,
     okText: '确认删除',
-    danger: true,
   });
   if (!ok) return;
 
-  state.dataset.items = state.dataset.items.filter((s) => s.id !== id);
+  state.dataset.items = state.dataset.items.filter((x) => x.id !== id);
   state.dataset.deletedIds[id] = new Date().toISOString();
   closeDetailModal();
   closeEditorModal();
-  await persistAndMaybeSync(`Delete: ${show.title}`);
-  showToast(`已删除《${show.title}》`);
+  await persistAndSync(`Delete: ${item.title}`);
+  showToast(`已删除《${item.title}》`);
 }
 
-// Online Metadata Search (Bangumi + optional TMDB)
+async function incrementEpisode(id, delta = 1) {
+  const item = state.dataset.items.find((x) => x.id === id);
+  if (!item || item.category === 'movie') return;
+  let next = Math.max(0, (item.currentEp || 0) + delta);
+  if (item.totalEp > 0 && next > item.totalEp) next = item.totalEp;
+  item.currentEp = next;
+  item.updatedAt = new Date().toISOString();
+  await persistAndSync(`Progress: ${item.title} EP ${next}`);
+  if (delta > 0 && item.totalEp > 0 && next >= item.totalEp && item.status === 'watching') {
+    showToast(`《${item.title}》已看到最后一集！`, '移入看过', async () => {
+      item.status = 'watched';
+      item.updatedAt = new Date().toISOString();
+      await persistAndSync(`Finished: ${item.title}`);
+    }, 4500);
+  }
+}
+
+// ==================== ONLINE SEARCH ====================
 async function handleOnlineSearch() {
-  const keyword = $('online-search-input').value.trim();
-  if (!keyword) {
-    showToast('请输入要搜索的剧名或动漫名');
+  const kw = $('online-search-input').value.trim();
+  if (!kw) {
+    showToast('请输入要搜索的片名或剧名');
     return;
   }
-
   const statusEl = $('online-search-status');
-  const resultsEl = $('online-search-results');
+  const listEl = $('online-search-results');
   const btn = $('btn-online-search');
 
-  statusEl.textContent = '正在搜索剧集资料与海报…';
+  statusEl.textContent = '正在检索封面与简介…';
   statusEl.classList.remove('hidden');
-  resultsEl.classList.add('hidden');
+  listEl.classList.add('hidden');
   btn.disabled = true;
 
   try {
-    const results = await searchShowsOnline(keyword, {
-      categoryHint: $('online-cat-hint').value,
+    const res = await searchShowsOnline(kw, {
+      categoryHint: $('f-category').value,
       tmdbKey: state.prefs.tmdbKey,
     });
-    state.onlineResults = results;
-
-    if (results.length === 0) {
-      statusEl.textContent = '未找到匹配结果，可以换个关键词或直接手动填写。';
+    state.onlineResults = res;
+    if (res.length === 0) {
+      statusEl.textContent = '未搜到匹配项，可换关键词或直接手动填写。';
       return;
     }
-
-    statusEl.textContent = `找到 ${results.length} 条结果，点击任意一条自动填充：`;
-    resultsEl.innerHTML = results
-      .map((r, idx) => {
-        const srcTag = r.source === 'tmdb' ? 'TMDB' : 'Bangumi';
-        return `
-          <button type="button" class="online-item" data-online-idx="${idx}">
-            ${
-              isSafeImageSrc(r.poster)
-                ? `<img class="online-thumb" src="${escapeHtml(r.poster)}" alt="" referrerpolicy="no-referrer">`
-                : `<div class="online-thumb"></div>`
-            }
-            <div class="online-meta">
-              <div class="online-title">${escapeHtml(r.title)}</div>
-              <div class="online-sub">${CATEGORY_LABELS[r.category]} ${r.year ? `· ${escapeHtml(r.year)}` : ''} ${r.totalEp ? `· ${r.totalEp}集` : ''} · ${srcTag}</div>
-              <div class="online-snippet">${escapeHtml(r.summary || '点击自动拉取完整情节介绍')}</div>
-            </div>
-          </button>
-        `;
-      })
+    statusEl.textContent = `找到 ${res.length} 条结果，点击自动填充：`;
+    listEl.innerHTML = res
+      .map(
+        (r, i) => `
+        <button type="button" class="online-row" data-online-i="${i}">
+          ${isSafeImg(r.poster) ? `<img class="online-thumb" src="${esc(r.poster)}" alt="" referrerpolicy="no-referrer">` : `<div class="online-thumb"></div>`}
+          <div class="online-meta">
+            <div class="online-title">${esc(r.title)}</div>
+            <div class="online-sub">${CAT_LABELS[r.category]} ${r.year ? `· ${esc(r.year)}` : ''} · ${r.source.startsWith('tmdb') ? 'TMDB' : 'Bangumi'}</div>
+            <div class="online-plot">${esc(r.summary || '点击自动拉取完整情节介绍')}</div>
+          </div>
+        </button>
+      `
+      )
       .join('');
-    resultsEl.classList.remove('hidden');
+    listEl.classList.remove('hidden');
   } catch (err) {
-    statusEl.textContent = `搜索失败（${err.message || '网络不可用'}），你仍可直接手动录入。`;
+    statusEl.textContent = `联网检索失败（${err.message || '网络不可用'}），仍可手动填写。`;
   } finally {
     btn.disabled = false;
   }
 }
 
 async function applyOnlineCandidate(idx) {
-  const candidate = state.onlineResults[idx];
-  if (!candidate) return;
-  const statusEl = $('online-search-status');
-  statusEl.textContent = `正在获取《${candidate.title}》的完整简介与集数…`;
-  statusEl.classList.remove('hidden');
+  const c = state.onlineResults[idx];
+  if (!c) return;
+  $('online-search-status').textContent = `正在获取《${c.title}》的完整简介…`;
+  const full = await enrichSearchResult(c, state.prefs.tmdbKey);
+  $('f-source-id').value = full.sourceId || '';
+  $('f-title').value = full.title || '';
+  $('f-orig-title').value = full.originalTitle || '';
+  $('f-poster').value = full.poster || '';
+  $('f-year').value = full.year || '';
+  $('f-region').value = full.region || '';
+  if (full.tags?.length) $('f-tags').value = full.tags.join(' ');
+  if (full.summary) $('f-summary').value = full.summary;
 
-  const full = await enrichSearchResult(candidate, state.prefs.tmdbKey);
-  $('field-source-id').value = full.sourceId || '';
-  $('field-title').value = full.title || '';
-  $('field-orig-title').value = full.originalTitle || '';
-  $('field-category').value = full.category || 'tv';
-  $('field-poster').value = full.poster || '';
-  $('field-year').value = full.year || '';
-  $('field-region').value = full.region || '';
-  if (full.totalEp > 0) $('field-total-ep').value = String(full.totalEp);
-  if (full.tags && full.tags.length > 0) $('field-tags').value = full.tags.join(' ');
-  if (full.summary) $('field-summary').value = full.summary;
+  // Keep user's selected movie vs series intent unless clearly distinct
+  const targetCat = $('f-category').value === 'movie' ? 'movie' : full.category;
+  syncEditorCategoryUI(targetCat);
+  if (targetCat === 'movie') {
+    if (full.runtime) $('f-runtime-movie').value = String(full.runtime);
+  } else {
+    if (full.totalEp) $('f-tot-ep').value = String(full.totalEp);
+    if (full.runtime) $('f-runtime-series').value = String(full.runtime);
+  }
 
   updateEditorPosterPreview(full.poster || '');
   $('online-search-results').classList.add('hidden');
-  statusEl.textContent = `已自动填入《${full.title}》的封面与简介，可继续修改或打分后保存。`;
+  $('online-search-status').textContent = `已自动填入《${full.title}》，可继续补全影院/评分后保存。`;
   showToast(`已填充《${full.title}》`);
 }
 
-// Settings Form Hydration & Handlers
-function hydrateSettingsForms() {
+// ==================== PLAYLISTS MODAL ====================
+function openPlaylistModal(editId = null) {
+  state.editingPlaylistId = editId;
+  const existing = editId ? state.dataset.collections.find((c) => c.id === editId) : null;
+  $('playlist-modal-title').textContent = existing ? `收录作品到「${existing.name}」` : '新建片单';
+  $('playlist-name-field').classList.toggle('hidden', Boolean(existing));
+  $('pl-name-input').value = existing ? existing.name : '';
+
+  const checkedSet = new Set(existing ? existing.itemIds : []);
+  const box = $('pl-works-checklist');
+  if (state.dataset.items.length === 0) {
+    box.innerHTML = `<div class="companion-empty-text">暂无可收录作品，先建片单后随时再添加。</div>`;
+  } else {
+    box.innerHTML = state.dataset.items
+      .map(
+        (x) => `
+        <label class="check-work-row">
+          <input type="checkbox" value="${esc(x.id)}" ${checkedSet.has(x.id) ? 'checked' : ''}>
+          <span>${esc(x.title)}（${CAT_LABELS[x.category]}）</span>
+        </label>
+      `
+      )
+      .join('');
+  }
+  $('playlist-modal').classList.remove('hidden');
+}
+
+async function savePlaylistModal() {
+  const checkedIds = [...$('pl-works-checklist').querySelectorAll('input:checked')].map((i) => i.value);
+  if (state.editingPlaylistId) {
+    const col = state.dataset.collections.find((c) => c.id === state.editingPlaylistId);
+    if (col) {
+      col.itemIds = checkedIds;
+      col.updatedAt = new Date().toISOString();
+    }
+  } else {
+    const name = $('pl-name-input').value.trim();
+    if (!name) {
+      showToast('请输入片单名称');
+      return;
+    }
+    const col = normalizeCollection({ name, itemIds: checkedIds });
+    state.dataset.collections.unshift(col);
+    delete state.dataset.deletedIds[col.id];
+  }
+  $('playlist-modal').classList.add('hidden');
+  await persistAndSync('Update playlist');
+  showToast('片单已保存');
+}
+
+// ==================== COMPANIONS MODAL ====================
+function renderCompanionsManageModal() {
+  const allNames = new Set(state.dataset.companionsList || []);
+  for (const x of state.dataset.items) {
+    for (const c of x.companions || []) allNames.add(c);
+  }
+  const el = $('companions-manage-list');
+  if (allNames.size === 0) {
+    el.innerHTML = `<span class="companion-empty-text">还没有同行人标签，可在上方添加。</span>`;
+    return;
+  }
+  el.innerHTML = [...allNames]
+    .map(
+      (name) =>
+        `<span class="tag-item">${esc(name)} <button type="button" data-rm-comp="${esc(name)}" aria-label="移除">×</button></span>`
+    )
+    .join('');
+}
+
+// ==================== SETTINGS & BACKUP ====================
+function hydrateSettings() {
   $('gh-owner').value = state.ghConfig.owner;
   $('gh-repo').value = state.ghConfig.repo;
   $('gh-branch').value = state.ghConfig.branch;
   $('gh-token').value = state.ghConfig.token;
   $('gh-autosync').checked = state.ghConfig.autoSync;
   $('tmdb-key-input').value = state.prefs.tmdbKey;
-  $('sort-select').value = state.prefs.sortBy;
   updateSyncUI();
 }
 
-async function handleSaveGitHubConfig(e) {
-  e.preventDefault();
-  const cfg = saveGitHubConfig({
-    owner: $('gh-owner').value,
-    repo: $('gh-repo').value || 'drama-vault-data',
-    branch: $('gh-branch').value || 'main',
-    token: $('gh-token').value,
-    autoSync: $('gh-autosync').checked,
-    lastSyncAt: state.ghConfig.lastSyncAt,
-  });
-  state.ghConfig = cfg;
-
-  if (!isGitHubConfigured(cfg)) {
-    showToast('请填全 GitHub 用户名、私有仓库名和 Token');
-    updateSyncUI();
-    return;
-  }
-
-  const btn = $('btn-gh-save-sync');
-  btn.disabled = true;
-  btn.textContent = '验证仓库并同步中…';
-  try {
-    const repoInfo = await verifyRepository(cfg);
-    $('gh-privacy-warning').classList.toggle('hidden', repoInfo.isPrivate);
-    if (!cfg.branch && repoInfo.defaultBranch) {
-      state.ghConfig = saveGitHubConfig({ ...cfg, branch: repoInfo.defaultBranch });
-      $('gh-branch').value = state.ghConfig.branch;
-    }
-    await triggerSync('Connect & sync watchlist', { silent: false });
-  } catch (err) {
-    state.syncState = 'error';
-    updateSyncUI();
-    showToast(err.message || '连接仓库失败', '', null, 4200);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = '保存并立即同步';
-  }
-}
-
-// Export / Import JSON
-async function exportBackupJson() {
-  const payload = JSON.stringify(state.dataset, null, 2);
-  const dateTag = new Date().toISOString().slice(0, 10);
-  const filename = `drama-vault-backup-${dateTag}.json`;
-  const isNativeAndroid = Boolean(window.Capacitor?.isNativePlatform?.());
-
-  if (isNativeAndroid) {
-    try {
-      const file = new File([payload], filename, { type: 'application/json' });
-      if (navigator.canShare && navigator.canShare({ files: [file] })) {
-        await navigator.share({ title: '剧影匣备份', files: [file] });
-        showToast(`已唤起系统分享导出（共 ${state.dataset.items.length} 部）`);
-        return;
-      }
-    } catch (err) {
-      if (err && err.name === 'AbortError') return;
-    }
-    try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(payload);
-        showToast(`已复制 JSON 备份到剪贴板（共 ${state.dataset.items.length} 部），可粘贴到备忘录保存`, '', null, 4000);
-        return;
-      }
-    } catch {}
-  }
-
-  const blob = new Blob([payload], { type: 'application/json;charset=utf-8' });
+function exportJsonBackup() {
+  const blob = new Blob([JSON.stringify(state.dataset, null, 2)], { type: 'application/json;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = filename;
+  a.download = `drama-vault-backup-${new Date().toISOString().slice(0, 10)}.json`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-  showToast(`已导出 ${state.dataset.items.length} 条记录备份`);
+  showToast(`已导出 ${state.dataset.items.length} 部作品备份`);
 }
 
-async function importBackupJson(file) {
-  if (!file) return;
-  try {
-    const text = await file.text();
-    const parsed = JSON.parse(text);
-    const incoming = Array.isArray(parsed)
-      ? normalizeDataset({ items: parsed })
-      : normalizeDataset(parsed);
-    if (!incoming.items.length) {
-      showToast('备份文件中没有有效剧集记录');
-      return;
-    }
-    const merged = mergeDatasets(state.dataset, incoming);
-    state.dataset = merged;
-    await persistAndMaybeSync('Import JSON backup');
-    showToast(`已合并导入，当前共 ${state.dataset.items.length} 部作品`);
-  } catch {
-    showToast('导入失败：JSON 文件格式无效');
-  }
-}
-
-// PWA Install & Service Worker
-function initPWA() {
-  const isNative = Boolean(window.Capacitor?.isNativePlatform?.());
-  const isStandalone =
-    isNative ||
-    window.matchMedia('(display-mode: standalone)').matches ||
-    window.navigator.standalone === true;
-
-  if (isStandalone) {
-    $('pwa-status-badge').textContent = isNative ? '安卓原生 App' : '已作为 App 运行';
-    $('pwa-manual-guide').classList.add('hidden');
-    $('pwa-install-desc').textContent = isNative
-      ? '当前已通过安卓原生安装包运行，离线可用，数据仅保存在本机及你的私有仓库。'
-      : '当前已通过手机桌面独立应用打开，支持离线浏览。';
-  }
-
-  if (isNative) {
-    return;
-  }
-
-  window.addEventListener('beforeinstallprompt', (e) => {
-    e.preventDefault();
-    state.deferredInstallPrompt = e;
-    $('btn-install-pwa').classList.remove('hidden');
-    $('pwa-status-badge').textContent = '可一键安装';
-  });
-
-  window.addEventListener('appinstalled', () => {
-    state.deferredInstallPrompt = null;
-    $('btn-install-pwa').classList.add('hidden');
-    $('pwa-manual-guide').classList.add('hidden');
-    $('pwa-status-badge').textContent = '已安装到桌面';
-    showToast('剧影匣已安装到手机桌面！');
-  });
-
-  $('btn-install-pwa').addEventListener('click', async () => {
-    if (!state.deferredInstallPrompt) return;
-    state.deferredInstallPrompt.prompt();
-    await state.deferredInstallPrompt.userChoice;
-    state.deferredInstallPrompt = null;
-    $('btn-install-pwa').classList.add('hidden');
-  });
-
-  if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js').catch(() => {});
-  }
-}
-
-// Event Bindings
+// ==================== EVENT BINDINGS ====================
 function bindEvents() {
-  // Bottom nav
-  document.querySelectorAll('.nav-item').forEach((btn) => {
+  // Bottom floating dock
+  document.querySelectorAll('.dock-btn').forEach((btn) => {
     btn.addEventListener('click', () => switchTab(btn.dataset.tab));
   });
-  $('btn-nav-add').addEventListener('click', () => openEditorModal(null));
+  $('btn-dock-add').addEventListener('click', () => openEditorModal(null));
   $('btn-empty-add').addEventListener('click', () => openEditorModal(null));
+  $('btn-empty-add-movie').addEventListener('click', () => openEditorModal(null, 'movie'));
 
-  // Sample loader
-  const loadSamplesHandler = async () => {
-    const samples = getSampleShows();
-    const existingIds = new Set(state.dataset.items.map((s) => s.id));
+  // Sync pill
+  $('btn-sync-indicator').addEventListener('click', () => {
+    if (isGitHubConfigured(state.ghConfig)) triggerSync('Manual sync');
+    else {
+      switchTab('settings');
+      showToast('在此配置 GitHub 私有仓库同步');
+    }
+  });
+
+  // Topbar contextual buttons
+  $('btn-header-extra').addEventListener('click', () => {
+    if (state.activeTab === 'tickets') openPhysicalModal();
+    else if (state.activeTab === 'stats') {
+      renderCompanionsManageModal();
+      $('companions-modal').classList.remove('hidden');
+    } else if (state.activeTab === 'settings') {
+      if (isGitHubConfigured(state.ghConfig)) triggerSync('Manual sync');
+      else showToast('请先填写私有仓库同步信息');
+    } else {
+      openPlaylistModal(null);
+    }
+  });
+
+  $('btn-header-search').addEventListener('click', () => {
+    state.searchOpen = !state.searchOpen;
+    $('global-search-bar').classList.toggle('hidden', !state.searchOpen);
+    if (state.searchOpen) $('global-search-input').focus();
+    else {
+      state.searchQuery = '';
+      $('global-search-input').value = '';
+      $('btn-clear-global-search').classList.add('hidden');
+      renderCurrentTab();
+    }
+  });
+
+  $('global-search-input').addEventListener('input', (e) => {
+    state.searchQuery = e.target.value;
+    $('btn-clear-global-search').classList.toggle('hidden', !state.searchQuery);
+    renderCurrentTab();
+  });
+  $('btn-clear-global-search').addEventListener('click', () => {
+    state.searchQuery = '';
+    $('global-search-input').value = '';
+    $('btn-clear-global-search').classList.add('hidden');
+    renderCurrentTab();
+  });
+
+  // Sub-tabs
+  $('subtabs-library').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-lib-sub]');
+    if (!b) return;
+    state.libSub = b.dataset.libSub;
+    state.activePlaylist = null;
+    $('subtabs-library').querySelectorAll('.subtab').forEach((x) => x.classList.toggle('active', x === b));
+    renderLibrary();
+  });
+
+  $('subtabs-tickets').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-ticket-sub]');
+    if (!b) return;
+    state.ticketSub = b.dataset.ticketSub;
+    $('subtabs-tickets').querySelectorAll('.subtab').forEach((x) => x.classList.toggle('active', x === b));
+    renderTickets();
+  });
+
+  $('subtabs-stats').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-stats-sub]');
+    if (!b) return;
+    state.statsSub = b.dataset.statsSub;
+    $('subtabs-stats').querySelectorAll('.subtab').forEach((x) => x.classList.toggle('active', x === b));
+    renderStats();
+  });
+
+  // Library Filter Triggers & Sort & Grid density
+  document.querySelectorAll('.filter-trigger').forEach((btn) => {
+    btn.addEventListener('click', () => openFilterPicker(btn.dataset.filterKey));
+  });
+  $('filter-sheet-options').addEventListener('click', (e) => {
+    const chip = e.target.closest('[data-pick-fk]');
+    if (!chip) return;
+    state.filters[chip.dataset.pickFk] = chip.dataset.pickFv;
+    $('filter-sheet-modal').classList.add('hidden');
+    renderLibrary();
+  });
+  $('btn-close-filter-sheet').addEventListener('click', () => $('filter-sheet-modal').classList.add('hidden'));
+  $('filter-sheet-modal').addEventListener('click', (e) => {
+    if (e.target === $('filter-sheet-modal')) $('filter-sheet-modal').classList.add('hidden');
+  });
+
+  $('btn-reset-filters').addEventListener('click', () => {
+    state.filters = { rating: 'all', year: 'all', category: 'all', channel: 'all', genre: 'all' };
+    renderLibrary();
+  });
+
+  $('btn-lib-sort').addEventListener('click', () => {
+    const order = ['updatedAt', 'rating', 'year', 'title'];
+    const next = order[(order.indexOf(state.prefs.sortBy) + 1) % order.length];
+    state.prefs = savePrefs({ sortBy: next });
+    showToast(`排序：${SORT_LABELS[next]}`);
+    renderLibrary();
+  });
+
+  $('btn-lib-grid').addEventListener('click', () => {
+    const cycle = [2, 3, 1];
+    const next = cycle[(cycle.indexOf(state.prefs.gridCols) + 1) % cycle.length];
+    state.prefs = savePrefs({ gridCols: next });
+    showToast(next === 2 ? '双列大图海报墙' : next === 3 ? '三列紧凑海报墙' : '详情列表视图');
+    renderLibrary();
+  });
+
+  // Library cards & Playlists clicks
+  $('library-grid').addEventListener('click', (e) => {
+    const epBtn = e.target.closest('[data-quick-ep]');
+    if (epBtn) {
+      e.stopPropagation();
+      incrementEpisode(epBtn.dataset.quickEp, 1);
+      return;
+    }
+    const card = e.target.closest('[data-work-id]');
+    if (card) openDetailModal(card.dataset.workId);
+  });
+
+  $('playlists-grid').addEventListener('click', (e) => {
+    const card = e.target.closest('[data-open-playlist]');
+    if (!card) return;
+    const pl = getSmartPlaylists().find((p) => p.id === card.dataset.openPlaylist);
+    if (!pl) return;
+    state.activePlaylist = { id: pl.id, name: pl.name, isCustom: pl.isCustom };
+    renderLibrary();
+  });
+
+  $('btn-playlist-back').addEventListener('click', () => {
+    state.activePlaylist = null;
+    renderLibrary();
+  });
+  $('btn-new-playlist').addEventListener('click', () => openPlaylistModal(null));
+  $('btn-playlist-add-works').addEventListener('click', () => {
+    if (state.activePlaylist?.isCustom) openPlaylistModal(state.activePlaylist.id);
+  });
+  $('btn-playlist-delete').addEventListener('click', async () => {
+    if (!state.activePlaylist?.isCustom) return;
+    const ok = await showConfirm({
+      title: '删除这个片单？',
+      message: `删除自定义片单「${state.activePlaylist.name}」（不会删除片单里的电影和剧集）。`,
+    });
+    if (!ok) return;
+    const delId = state.activePlaylist.id;
+    state.dataset.collections = state.dataset.collections.filter((c) => c.id !== delId);
+    state.dataset.deletedIds[delId] = new Date().toISOString();
+    state.activePlaylist = null;
+    await persistAndSync('Delete playlist');
+    showToast('已删除片单');
+  });
+
+  // Ticket Wallet & Physical Tickets
+  $('ticket-groups-container').addEventListener('click', (e) => {
+    const toggle = e.target.closest('[data-toggle-ticket-group]');
+    if (toggle) {
+      const key = toggle.dataset.toggleTicketGroup;
+      if (state.expandedTicketGroups.has(key)) state.expandedTicketGroups.delete(key);
+      else state.expandedTicketGroups.add(key);
+      renderTickets();
+      return;
+    }
+    const card = e.target.closest('[data-work-id]');
+    if (card) openDetailModal(card.dataset.workId);
+  });
+
+  $('btn-add-physical-ticket').addEventListener('click', openPhysicalModal);
+  $('btn-empty-add-physical').addEventListener('click', openPhysicalModal);
+  $('physical-tickets-grid').addEventListener('click', async (e) => {
+    const del = e.target.closest('[data-del-physical]');
+    if (!del) return;
+    const ok = await showConfirm({ title: '删除实体票？', message: '确定删除这张纸质票根照片吗？' });
+    if (!ok) return;
+    const id = del.dataset.delPhysical;
+    state.dataset.physicalTickets = state.dataset.physicalTickets.filter((p) => p.id !== id);
+    state.dataset.deletedIds[id] = new Date().toISOString();
+    await persistAndSync('Delete physical ticket');
+    showToast('已删除实体票');
+  });
+
+  // Stats actions
+  $('btn-stats-scope').addEventListener('click', () => {
+    const scopes = ['ALL', '电影', '剧集'];
+    state.statsScope = scopes[(scopes.indexOf(state.statsScope) + 1) % scopes.length];
+    renderStats();
+  });
+
+  $('btn-export-spectrum').addEventListener('click', () => {
+    const items = getScopedStatsItems();
+    if (items.length === 0) {
+      showToast('先收藏几部作品再导出色彩光谱墙');
+      return;
+    }
+    const ok = exportSpectrumWallPng(items, state.statsScope);
+    showToast(ok ? '已导出色彩光谱墙图片' : '导出失败');
+  });
+
+  $('btn-manage-companions').addEventListener('click', () => {
+    renderCompanionsManageModal();
+    $('companions-modal').classList.remove('hidden');
+  });
+
+  // Detail modal controls
+  $('btn-close-detail').addEventListener('click', closeDetailModal);
+  $('detail-modal').addEventListener('click', (e) => {
+    if (e.target === $('detail-modal')) closeDetailModal();
+  });
+  $('btn-detail-edit').addEventListener('click', () => {
+    const item = state.dataset.items.find((x) => x.id === state.selectedWorkId);
+    if (item) {
+      closeDetailModal();
+      openEditorModal(item);
+    }
+  });
+  $('btn-detail-delete').addEventListener('click', () => {
+    if (state.selectedWorkId) deleteWorkById(state.selectedWorkId);
+  });
+
+  $('btn-toggle-ticket-style').addEventListener('click', async () => {
+    const item = state.dataset.items.find((x) => x.id === state.selectedWorkId);
+    if (!item || item.category !== 'movie') return;
+    item.ticketStyle = item.ticketStyle === 'blend' ? 'frame' : 'blend';
+    item.updatedAt = new Date().toISOString();
+    await persistAndSync(`Ticket style: ${item.title}`);
+    showToast(item.ticketStyle === 'blend' ? '已切换为海报融合票根' : '已切换为胶片画框票根');
+  });
+
+  $('btn-save-ticket-png').addEventListener('click', async () => {
+    const item = state.dataset.items.find((x) => x.id === state.selectedWorkId);
+    if (!item) return;
+    showToast('正在生成高清票根图片…');
+    const ok = await exportMovieTicketPng(item);
+    showToast(ok ? '已保存票根图片' : '保存失败');
+  });
+
+  $('detail-status-seg').addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-set-status]');
+    if (!b || !state.selectedWorkId) return;
+    const item = state.dataset.items.find((x) => x.id === state.selectedWorkId);
+    if (!item) return;
+    item.status = b.dataset.setStatus;
+    if (item.category !== 'movie' && item.status === 'watched' && item.totalEp > 0 && item.currentEp < item.totalEp) {
+      item.currentEp = item.totalEp;
+    }
+    item.updatedAt = new Date().toISOString();
+    await persistAndSync(`Status: ${item.title}`);
+    showToast(`已标记为「${STATUS_LABELS[item.status]}」`);
+  });
+
+  $('btn-detail-ep-minus').addEventListener('click', () => {
+    if (state.selectedWorkId) incrementEpisode(state.selectedWorkId, -1);
+  });
+  $('btn-detail-ep-plus').addEventListener('click', () => {
+    if (state.selectedWorkId) incrementEpisode(state.selectedWorkId, 1);
+  });
+
+  const setDetailRating = async (val) => {
+    if (!state.selectedWorkId) return;
+    const item = state.dataset.items.find((x) => x.id === state.selectedWorkId);
+    if (!item) return;
+    item.rating = Math.max(0, Math.min(5, Math.round(val * 2) / 2));
+    item.updatedAt = new Date().toISOString();
+    await persistAndSync(`Rate ${item.rating}: ${item.title}`);
+  };
+  $('detail-stars').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-star-i]');
+    if (!b || !state.selectedWorkId) return;
+    const item = state.dataset.items.find((x) => x.id === state.selectedWorkId);
+    const full = Number(b.dataset.starI);
+    setDetailRating(item && item.rating === full ? full - 0.5 : full);
+  });
+  $('detail-rating-slider').addEventListener('input', (e) => {
+    const v = Number(e.target.value) || 0;
+    $('detail-rating-val').textContent = v > 0 ? `★ ${fmtStar(v)} / 5.0` : '未评分';
+    $('detail-stars').innerHTML = renderStarsHtml(v, true);
+  });
+  $('detail-rating-slider').addEventListener('change', (e) => setDetailRating(Number(e.target.value) || 0));
+  $('btn-detail-rate-minus').addEventListener('click', () => setDetailRating((Number($('detail-rating-slider').value) || 0) - 0.5));
+  $('btn-detail-rate-plus').addEventListener('click', () => setDetailRating((Number($('detail-rating-slider').value) || 0) + 0.5));
+
+  // Editor modal controls
+  $('editor-cat-pills').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-pick-cat]');
+    if (b) syncEditorCategoryUI(b.dataset.pickCat);
+  });
+  $('btn-close-editor').addEventListener('click', closeEditorModal);
+  $('btn-editor-cancel').addEventListener('click', closeEditorModal);
+  $('editor-modal').addEventListener('click', (e) => {
+    if (e.target === $('editor-modal')) closeEditorModal();
+  });
+  $('btn-editor-delete').addEventListener('click', () => {
+    const id = $('f-id').value.trim();
+    if (id) deleteWorkById(id);
+  });
+  $('work-form').addEventListener('submit', handleSaveWork);
+
+  $('f-poster').addEventListener('input', (e) => updateEditorPosterPreview(e.target.value));
+  $('btn-clear-poster').addEventListener('click', () => {
+    $('f-poster').value = '';
+    updateEditorPosterPreview('');
+  });
+  $('btn-upload-poster').addEventListener('click', () => $('poster-file-input').click());
+  $('poster-file-input').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const { dataUrl, colors } = await compressImageFile(file, 440, 660, 0.78);
+      $('f-poster').value = dataUrl;
+      if (colors) {
+        $('f-color').value = colors[0];
+        $('f-accent').value = colors[1];
+      }
+      updateEditorPosterPreview(dataUrl);
+      showToast('已载入海报并自动提取光谱配色');
+    } catch (err) {
+      showToast(err.message || '图片处理失败');
+    }
+  });
+
+  $('f-rating').addEventListener('input', (e) => updateEditorRatingUI(e.target.value));
+  document.querySelectorAll('[data-qrate]').forEach((b) => {
+    b.addEventListener('click', () => updateEditorRatingUI(b.dataset.qrate));
+  });
+
+  $('f-channel').addEventListener('change', (e) => {
+    if (e.target.value === 'online') $('f-hall').value = '线上';
+    else if ($('f-hall').value === '线上') $('f-hall').value = '普通厅';
+  });
+
+  $('btn-online-search').addEventListener('click', handleOnlineSearch);
+  $('online-search-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      handleOnlineSearch();
+    }
+  });
+  $('online-search-results').addEventListener('click', (e) => {
+    const r = e.target.closest('[data-online-i]');
+    if (r) applyOnlineCandidate(Number(r.dataset.onlineI));
+  });
+
+  // Physical Ticket Modal
+  $('btn-close-physical').addEventListener('click', () => $('physical-modal').classList.add('hidden'));
+  $('btn-cancel-physical').addEventListener('click', () => $('physical-modal').classList.add('hidden'));
+  $('physical-upload-preview').addEventListener('click', () => $('physical-file-input').click());
+  $('physical-file-input').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const { dataUrl } = await compressImageFile(file, 720, 960, 0.8);
+      $('pt-image').value = dataUrl;
+      $('physical-upload-preview').innerHTML = `<img src="${esc(dataUrl)}" alt="实体票预览">`;
+    } catch (err) {
+      showToast(err.message || '图片处理失败');
+    }
+  });
+  $('physical-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const title = $('pt-title').value.trim();
+    if (!title) return;
+    const pt = normalizePhysicalTicket({
+      title,
+      cinema: $('pt-cinema').value,
+      hall: $('pt-hall').value,
+      rating: Number($('pt-rating').value) || 0,
+      price: Number($('pt-price').value) || 0,
+      image: $('pt-image').value,
+      note: $('pt-note').value,
+    });
+    state.dataset.physicalTickets.unshift(pt);
+    $('physical-modal').classList.add('hidden');
+    await persistAndSync(`Add physical ticket: ${pt.title}`);
+    showToast(`已收藏实体票《${pt.title}》`);
+  });
+
+  // Playlist Modal
+  $('btn-close-playlist-modal').addEventListener('click', () => $('playlist-modal').classList.add('hidden'));
+  $('btn-cancel-playlist-modal').addEventListener('click', () => $('playlist-modal').classList.add('hidden'));
+  $('btn-save-playlist-modal').addEventListener('click', savePlaylistModal);
+
+  // Companions Modal
+  $('btn-close-companions').addEventListener('click', () => $('companions-modal').classList.add('hidden'));
+  $('btn-add-companion').addEventListener('click', async () => {
+    const name = $('companion-add-input').value.trim();
+    if (!name) return;
+    if (!state.dataset.companionsList.includes(name)) {
+      state.dataset.companionsList.push(name);
+      await persistAndSync('Add companion');
+    }
+    $('companion-add-input').value = '';
+    renderCompanionsManageModal();
+  });
+  $('companions-manage-list').addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-rm-comp]');
+    if (!btn) return;
+    const target = btn.dataset.rmComp;
+    state.dataset.companionsList = state.dataset.companionsList.filter((c) => c !== target);
+    await persistAndSync('Remove companion');
+    renderCompanionsManageModal();
+  });
+
+  // Settings & Samples
+  $('gh-sync-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    state.ghConfig = saveGitHubConfig({
+      owner: $('gh-owner').value,
+      repo: $('gh-repo').value || 'drama-vault-data',
+      branch: $('gh-branch').value || 'main',
+      token: $('gh-token').value,
+      autoSync: $('gh-autosync').checked,
+      lastSyncAt: state.ghConfig.lastSyncAt,
+    });
+    if (!isGitHubConfigured(state.ghConfig)) {
+      showToast('请填全用户名、私有仓库名与 Token');
+      updateSyncUI();
+      return;
+    }
+    const btn = $('btn-gh-save-sync');
+    btn.disabled = true;
+    btn.textContent = '验证并同步中…';
+    try {
+      const info = await verifyRepository(state.ghConfig);
+      $('gh-privacy-warning').classList.toggle('hidden', info.isPrivate);
+      await triggerSync('Connect & sync', { silent: false });
+    } catch (err) {
+      state.syncState = 'error';
+      updateSyncUI();
+      showToast(err.message || '连接失败', '', null, 4000);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '保存并立即同步';
+    }
+  });
+
+  $('btn-toggle-token').addEventListener('click', () => {
+    const inp = $('gh-token');
+    const isPwd = inp.type === 'password';
+    inp.type = isPwd ? 'text' : 'password';
+    $('btn-toggle-token').textContent = isPwd ? '隐藏' : '显示';
+  });
+
+  $('btn-gh-clear').addEventListener('click', () => {
+    state.ghConfig = saveGitHubConfig({ ...state.ghConfig, token: '', lastSyncAt: '' });
+    $('gh-token').value = '';
+    $('gh-privacy-warning').classList.add('hidden');
+    state.syncState = 'idle';
+    updateSyncUI();
+    showToast('已清除本机 Token');
+  });
+
+  $('btn-save-tmdb').addEventListener('click', () => {
+    state.prefs = savePrefs({ tmdbKey: $('tmdb-key-input').value.trim() });
+    showToast(state.prefs.tmdbKey ? '已保存 TMDB 搜索增强' : '已清空 TMDB Key');
+  });
+
+  const loadSamples = async () => {
+    const samples = getSampleItems();
+    const existingIds = new Set(state.dataset.items.map((x) => x.id));
     let added = 0;
     for (const s of samples) {
       if (!existingIds.has(s.id)) {
@@ -1066,267 +1960,41 @@ function bindEvents() {
       }
     }
     if (added > 0) {
-      await persistAndMaybeSync('Add sample shows');
-      showToast(`已导入 ${added} 部示例作品`);
+      await persistAndSync('Import sample works');
+      showToast(`已导入 ${added} 部电影与剧集示例`);
     } else {
       showToast('示例作品已存在');
     }
   };
-  $('btn-empty-sample').addEventListener('click', loadSamplesHandler);
-  $('btn-load-samples').addEventListener('click', loadSamplesHandler);
+  $('btn-empty-sample').addEventListener('click', loadSamples);
+  $('btn-load-samples').addEventListener('click', loadSamples);
 
-  // Topbar actions
-  $('btn-sync-pill').addEventListener('click', () => {
-    if (isGitHubConfigured(state.ghConfig)) {
-      triggerSync('Manual sync', { silent: false });
-    } else {
-      switchTab('settings');
-      showToast('在这里填入私有仓库与 Token 即可开启多端同步');
-    }
-  });
-
-  $('btn-view-toggle').addEventListener('click', () => {
-    const next = state.prefs.viewMode === 'grid' ? 'list' : 'grid';
-    state.prefs = savePrefs({ viewMode: next });
-    applyViewMode(next);
-    renderShows();
-  });
-
-  $('btn-theme-toggle').addEventListener('click', () => {
-    const next = state.prefs.theme === 'dark' ? 'light' : 'dark';
-    state.prefs = savePrefs({ theme: next });
-    applyTheme(next);
-  });
-
-  // Search & Sort
-  const searchInput = $('local-search-input');
-  searchInput.addEventListener('input', () => {
-    state.searchQuery = searchInput.value;
-    $('btn-clear-search').classList.toggle('hidden', !state.searchQuery);
-    renderShows();
-  });
-  $('btn-clear-search').addEventListener('click', () => {
-    searchInput.value = '';
-    state.searchQuery = '';
-    $('btn-clear-search').classList.add('hidden');
-    renderShows();
-  });
-  $('sort-select').addEventListener('change', (e) => {
-    state.prefs = savePrefs({ sortBy: e.target.value });
-    renderShows();
-  });
-
-  // Category chips
-  $('category-chips').addEventListener('click', (e) => {
-    const chip = e.target.closest('[data-category]');
-    if (!chip) return;
-    state.categoryFilter = chip.dataset.category;
-    $('category-chips')
-      .querySelectorAll('.chip')
-      .forEach((c) => c.classList.toggle('active', c === chip));
-    renderShows();
-  });
-
-  // All-tab status sub-chips
-  $('all-status-chips').addEventListener('click', (e) => {
-    const chip = e.target.closest('[data-substatus]');
-    if (!chip) return;
-    state.allSubStatus = chip.dataset.substatus;
-    $('all-status-chips')
-      .querySelectorAll('.chip')
-      .forEach((c) => c.classList.toggle('active', c === chip));
-    renderAll();
-  });
-
-  // Show card delegation (+1 ep or open detail)
-  $('shows-container').addEventListener('click', (e) => {
-    const plusBtn = e.target.closest('[data-quick-plus]');
-    if (plusBtn) {
-      e.stopPropagation();
-      incrementEpisode(plusBtn.dataset.quickPlus, 1);
-      return;
-    }
-    const card = e.target.closest('[data-show-id]');
-    if (card) {
-      openDetailModal(card.dataset.showId);
-    }
-  });
-
-  // Detail modal controls
-  $('btn-close-detail').addEventListener('click', closeDetailModal);
-  $('detail-modal').addEventListener('click', (e) => {
-    if (e.target === $('detail-modal')) closeDetailModal();
-  });
-
-  $('detail-status-switch').addEventListener('click', async (e) => {
-    const btn = e.target.closest('[data-set-status]');
-    if (!btn || !state.selectedShowId) return;
-    const show = state.dataset.items.find((s) => s.id === state.selectedShowId);
-    if (!show) return;
-    show.status = btn.dataset.setStatus;
-    if (show.status === 'watched' && show.totalEp > 0 && show.currentEp < show.totalEp) {
-      show.currentEp = show.totalEp;
-    }
-    show.updatedAt = new Date().toISOString();
-    await persistAndMaybeSync(`Status -> ${show.status}: ${show.title}`);
-    showToast(`已标记为「${STATUS_LABELS[show.status]}」`);
-  });
-
-  $('btn-detail-ep-minus').addEventListener('click', () => {
-    if (state.selectedShowId) incrementEpisode(state.selectedShowId, -1);
-  });
-  $('btn-detail-ep-plus').addEventListener('click', () => {
-    if (state.selectedShowId) incrementEpisode(state.selectedShowId, 1);
-  });
-
-  const updateSelectedRating = async (newVal) => {
-    if (!state.selectedShowId) return;
-    const show = state.dataset.items.find((s) => s.id === state.selectedShowId);
-    if (!show) return;
-    const clamped = Math.max(0, Math.min(10, Math.round(newVal * 2) / 2));
-    show.rating = clamped;
-    show.updatedAt = new Date().toISOString();
-    await persistAndMaybeSync(`Rate ${clamped}: ${show.title}`);
-  };
-
-  $('detail-stars').addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-star-index]');
-    if (!btn || !state.selectedShowId) return;
-    const show = state.dataset.items.find((s) => s.id === state.selectedShowId);
-    const full = Number(btn.dataset.starIndex) * 2;
-    // Tap same full star toggles half-star (e.g. 10 -> 9 -> 10)
-    const next = show && show.rating === full ? full - 1 : full;
-    updateSelectedRating(next);
-  });
-
-  $('detail-rating-slider').addEventListener('input', (e) => {
-    const v = Number(e.target.value) || 0;
-    $('detail-rating-text').textContent = v > 0 ? `${formatRating(v)} / 10` : '未评分';
-    $('detail-stars').innerHTML = renderStarsHtml(v, true);
-  });
-  $('detail-rating-slider').addEventListener('change', (e) => {
-    updateSelectedRating(Number(e.target.value) || 0);
-  });
-  $('btn-rating-minus').addEventListener('click', () => {
-    const cur = Number($('detail-rating-slider').value) || 0;
-    updateSelectedRating(cur - 0.5);
-  });
-  $('btn-rating-plus').addEventListener('click', () => {
-    const cur = Number($('detail-rating-slider').value) || 0;
-    updateSelectedRating(cur + 0.5);
-  });
-
-  $('btn-detail-edit').addEventListener('click', () => {
-    const show = state.dataset.items.find((s) => s.id === state.selectedShowId);
-    if (show) {
-      closeDetailModal();
-      openEditorModal(show);
-    }
-  });
-  $('btn-detail-delete').addEventListener('click', () => {
-    if (state.selectedShowId) deleteShowById(state.selectedShowId);
-  });
-
-  // Editor modal controls
-  $('btn-close-editor').addEventListener('click', closeEditorModal);
-  $('btn-editor-cancel').addEventListener('click', closeEditorModal);
-  $('editor-modal').addEventListener('click', (e) => {
-    if (e.target === $('editor-modal')) closeEditorModal();
-  });
-  $('btn-editor-delete').addEventListener('click', () => {
-    const id = $('field-id').value.trim();
-    if (id) deleteShowById(id);
-  });
-  $('show-form').addEventListener('submit', handleSaveShowForm);
-
-  // Poster preview & mobile gallery upload
-  $('field-poster').addEventListener('input', (e) => {
-    updateEditorPosterPreview(e.target.value);
-  });
-  $('btn-clear-poster').addEventListener('click', () => {
-    $('field-poster').value = '';
-    updateEditorPosterPreview('');
-  });
-  $('btn-upload-poster').addEventListener('click', () => {
-    $('poster-file-input').click();
-  });
-  $('poster-file-input').addEventListener('change', async (e) => {
+  $('btn-export-json').addEventListener('click', exportJsonBackup);
+  $('btn-import-json').addEventListener('click', () => $('import-file-input').click());
+  $('import-file-input').addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
     try {
-      const dataUrl = await compressPosterFile(file);
-      $('field-poster').value = dataUrl;
-      updateEditorPosterPreview(dataUrl);
-      showToast('已压缩并载入本地海报');
-    } catch (err) {
-      showToast(err.message || '图片处理失败');
+      const parsed = JSON.parse(await file.text());
+      const incoming = Array.isArray(parsed) ? normalizeDataset({ items: parsed }) : normalizeDataset(parsed);
+      state.dataset = mergeDatasets(state.dataset, incoming);
+      await persistAndSync('Import JSON backup');
+      showToast(`导入成功，当前共 ${state.dataset.items.length} 部作品`);
+    } catch {
+      showToast('JSON 备份格式无效');
     }
-  });
-
-  // Editor rating controls
-  $('field-rating').addEventListener('input', (e) => {
-    updateEditorRatingDisplay(e.target.value);
-  });
-  document.querySelectorAll('[data-quick-score]').forEach((btn) => {
-    btn.addEventListener('click', () => updateEditorRatingDisplay(btn.dataset.quickScore));
-  });
-
-  // Online search
-  $('btn-online-search').addEventListener('click', handleOnlineSearch);
-  $('online-search-input').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      handleOnlineSearch();
-    }
-  });
-  $('online-search-results').addEventListener('click', (e) => {
-    const item = e.target.closest('[data-online-idx]');
-    if (item) {
-      applyOnlineCandidate(Number(item.dataset.onlineIdx));
-    }
-  });
-
-  // Settings actions
-  $('gh-sync-form').addEventListener('submit', handleSaveGitHubConfig);
-  $('btn-toggle-token').addEventListener('click', () => {
-    const input = $('gh-token');
-    const hidden = input.type === 'password';
-    input.type = hidden ? 'text' : 'password';
-    $('btn-toggle-token').textContent = hidden ? '隐藏' : '显示';
-  });
-  $('btn-gh-clear').addEventListener('click', () => {
-    state.ghConfig = saveGitHubConfig({ ...state.ghConfig, token: '', lastSyncAt: '' });
-    $('gh-token').value = '';
-    $('gh-privacy-warning').classList.add('hidden');
-    state.syncState = 'idle';
-    updateSyncUI();
-    showToast('已清除本机保存的 GitHub Token');
-  });
-
-  $('btn-save-tmdb').addEventListener('click', () => {
-    state.prefs = savePrefs({ tmdbKey: $('tmdb-key-input').value.trim() });
-    showToast(state.prefs.tmdbKey ? '已保存 TMDB 搜索增强配置' : '已清空 TMDB Key，恢复仅 Bangumi 搜索');
-  });
-
-  $('btn-export-json').addEventListener('click', exportBackupJson);
-  $('btn-import-json').addEventListener('click', () => $('import-file-input').click());
-  $('import-file-input').addEventListener('change', (e) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    importBackupJson(file);
   });
 
   $('btn-clear-local').addEventListener('click', async () => {
     const ok = await showConfirm({
-      title: '清空本机缓存数据？',
-      message: '此操作只清空当前浏览器里的本地数据（不会删除云端私有仓库），确认继续？',
+      title: '清空本机缓存？',
+      message: '仅清除当前设备里的本地数据（不影响云端私有仓库），确定继续？',
       okText: '确认清空',
-      danger: true,
     });
     if (!ok) return;
     state.dataset = await saveDataset(createEmptyDataset());
-    renderAll();
+    renderCurrentTab();
     showToast('已清空本机缓存');
   });
 
@@ -1337,48 +2005,38 @@ function bindEvents() {
     if (e.target === $('confirm-modal')) closeConfirm(false);
   });
 
-  // Android hardware back gesture closes open modals cleanly
-  window.addEventListener('popstate', () => {
-    if (!$('confirm-modal').classList.contains('hidden')) closeConfirm(false);
-    else if (!$('editor-modal').classList.contains('hidden')) closeEditorModal();
-    else if (!$('detail-modal').classList.contains('hidden')) closeDetailModal();
-  });
-
-  // Keyboard Escape
-  window.addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape') return;
-    if (!$('confirm-modal').classList.contains('hidden')) closeConfirm(false);
-    else if (!$('editor-modal').classList.contains('hidden')) closeEditorModal();
-    else if (!$('detail-modal').classList.contains('hidden')) closeDetailModal();
-  });
-
-  // Re-sync automatically when returning online
   window.addEventListener('online', () => {
     if (isGitHubConfigured(state.ghConfig) && state.ghConfig.autoSync) {
-      triggerSync('Auto-sync on reconnect', { silent: true });
+      triggerSync('Auto-sync online', { silent: true });
     }
   });
 }
 
-async function init() {
-  applyTheme(state.prefs.theme);
-  applyViewMode(state.prefs.viewMode);
-  state.dataset = await loadDataset();
-  hydrateSettingsForms();
-  bindEvents();
-  initPWA();
+function openPhysicalModal() {
+  $('pt-image').value = '';
+  $('pt-title').value = '';
+  $('pt-cinema').value = '';
+  $('pt-hall').value = '普通厅';
+  $('pt-rating').value = '4.5';
+  $('pt-price').value = '';
+  $('pt-note').value = '';
+  $('physical-upload-preview').innerHTML = `<span>点击拍摄或从相册选择实体票照片</span>`;
+  $('physical-modal').classList.remove('hidden');
+}
 
-  // Default to "all" tab only if user has watched items but no watching items yet
-  if (
-    state.dataset.items.length > 0 &&
-    !state.dataset.items.some((s) => s.status === 'watching')
-  ) {
-    switchTab('watched');
-  } else {
-    switchTab('watching');
+async function init() {
+  state.dataset = await loadDataset();
+  hydrateSettings();
+  bindEvents();
+
+  // Register Service Worker only on Web/PWA (skip inside native Capacitor APK)
+  const isNative = Boolean(window.Capacitor?.isNativePlatform?.());
+  if (!isNative && 'serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
 
-  // Pull latest from private GitHub repo silently on launch if configured
+  switchTab('library');
+
   if (isGitHubConfigured(state.ghConfig) && state.ghConfig.autoSync && navigator.onLine) {
     triggerSync('Pull on launch', { silent: true });
   }

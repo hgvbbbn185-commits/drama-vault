@@ -1,14 +1,17 @@
 {
   "name": "drama-vault",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
-  "description": "剧影匣 · 个人电视剧、动漫与动画片收藏 App",
+  "description": "剧影匣 - 电影票根与剧集动漫收藏 Android App & PWA",
   "scripts": {
-    "prepare:www": "node scripts/prepare-www.mjs"
+    "prepare:www": "node scripts/prepare-www.mjs",
+    "cap:sync": "npm run prepare:www && npx cap sync android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^6.2.0",
+    "@capacitor/core": "^6.2.0"
   },
   "devDependencies": {
-    "@capacitor/android": "^6.2.0",
-    "@capacitor/cli": "^6.2.0",
-    "@capacitor/core": "^6.2.0"
+    "@capacitor/cli": "^6.2.0"
   }
 }

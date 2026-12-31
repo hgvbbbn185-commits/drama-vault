@@ -1,15 +1,9 @@
 name: Build Android APK
 
 on:
-  workflow_dispatch:
-    inputs:
-      version:
-        description: 'Release version tag (e.g. v1.0.0)'
-        required: false
-        default: 'v1.0.0'
   push:
-    tags:
-      - 'v*'
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -21,7 +15,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
+      - name: Setup Node.js 20
         uses: actions/setup-node@v4
         with:
           node-version: '20'
@@ -35,59 +29,86 @@ jobs:
       - name: Install Capacitor dependencies
         run: npm install --no-audit --no-fund
 
-      - name: Prepare web assets
-        run: npm run prepare:www
+      - name: Prepare web bundle and add Android platform
+        run: |
+          npm run prepare:www
+          npx cap add android
+          npx cap sync android
 
-      - name: Generate Android project
-        run: npx cap add android
+      - name: Apply custom app launcher icons and theme polish
+        run: |
+          python3 - << 'PYEOF'
+          import os, subprocess
+          src = 'icons/icon-512.png'
+          res_dir = 'android/app/src/main/res'
+          sizes = {
+            'mipmap-mdpi': 48,
+            'mipmap-hdpi': 72,
+            'mipmap-xhdpi': 96,
+            'mipmap-xxhdpi': 144,
+            'mipmap-xxxhdpi': 192,
+          }
+          try:
+            from PIL import Image
+            base = Image.open(src).convert('RGBA')
+            for folder, px in sizes.items():
+              d = os.path.join(res_dir, folder)
+              os.makedirs(d, exist_ok=True)
+              resized = base.resize((px, px), Image.Resampling.LANCZOS)
+              for name in ('ic_launcher.png', 'ic_launcher_round.png', 'ic_launcher_foreground.png'):
+                resized.save(os.path.join(d, name), 'PNG')
+            print('Applied launcher icons via Pillow')
+          except Exception as e:
+            print('Pillow unavailable, trying ImageMagick:', e)
+            for folder, px in sizes.items():
+              d = os.path.join(res_dir, folder)
+              os.makedirs(d, exist_ok=True)
+              for name in ('ic_launcher.png', 'ic_launcher_round.png', 'ic_launcher_foreground.png'):
+                subprocess.run(['convert', src, '-resize', f'{px}x{px}', os.path.join(d, name)], check=False)
 
-      - name: Install Pillow for icon generation
-        run: python3 -c "import PIL" 2>/dev/null || pip3 install --quiet pillow
+          # Remove adaptive XML overrides so PNG icons render cleanly on all Android launchers
+          anydpi = os.path.join(res_dir, 'mipmap-anydpi-v26')
+          if os.path.isdir(anydpi):
+            for fn in os.listdir(anydpi):
+              if fn.endswith('.xml'):
+                os.remove(os.path.join(anydpi, fn))
 
-      - name: Configure Android icons, dark theme bars & manifest
-        env:
-          APP_VERSION: ${{ inputs.version || github.ref_name || 'v1.0.0' }}
-          APP_VERSION_CODE: ${{ github.run_number }}
-        run: python3 scripts/configure-android.py
+          # Match Android status bar color with ambient header
+          colors_xml = os.path.join(res_dir, 'values', 'colors.xml')
+          if os.path.exists(colors_xml):
+            with open(colors_xml, 'r', encoding='utf-8') as f:
+              txt = f.read()
+            txt = txt.replace('#3F51B5', '#7d6378').replace('#303F9F', '#685266').replace('#FF4081', '#ffd166')
+            with open(colors_xml, 'w', encoding='utf-8') as f:
+              f.write(txt)
+          PYEOF
 
-      - name: Sync Capacitor web assets to Android
-        run: npx cap sync android
-
-      - name: Build Android APK
+      - name: Build Android APK (Gradle)
         working-directory: android
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
 
-      - name: Package APK output
+      - name: Rename APK output
         run: |
-          mkdir -p dist
-          cp android/app/build/outputs/apk/debug/app-debug.apk dist/drama-vault-android.apk
-          ls -lh dist/drama-vault-android.apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk drama-vault-android.apk
+          ls -lh drama-vault-android.apk
 
       - name: Upload APK workflow artifact
         uses: actions/upload-artifact@v4
         with:
           name: drama-vault-android-apk
-          path: dist/drama-vault-android.apk
+          path: drama-vault-android.apk
 
       - name: Publish APK to GitHub Releases
         env:
-          GH_TOKEN: ${{ github.token }}
-          INPUT_VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [ -n "$INPUT_VERSION" ]; then
-            TAG_NAME="$INPUT_VERSION"
-          elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            TAG_NAME="$GITHUB_REF_NAME"
+          TAG="v2.0.0"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" drama-vault-android.apk --clobber
           else
-            TAG_NAME="v1.0.0"
-          fi
-          echo "Publishing release tag: $TAG_NAME"
-          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
-            gh release upload "$TAG_NAME" dist/drama-vault-android.apk --clobber
-          else
-            gh release create "$TAG_NAME" dist/drama-vault-android.apk \
-              --title "剧影匣 Android APK ($TAG_NAME)" \
-              --notes "剧影匣（Drama Vault）安卓独立安装包。安装包仅为空壳应用，不包含任何个人数据；你的追剧记录、评分与海报保存在手机本地，并可安全同步至个人 GitHub 私有仓库。"
+            gh release create "$TAG" drama-vault-android.apk \
+              --title "剧影匣 Android APK ($TAG)" \
+              --notes "直接下载下方 drama-vault-android.apk 到安卓手机安装即可（免费、离线可用、支持电影票根与私有仓库同步）。"
           fi

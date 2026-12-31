@@ -1,13 +1,14 @@
 {
-  "name": "剧影匣 · 个人追剧与动漫收藏",
+  "id": "/drama-vault/",
+  "name": "剧影匣 · 光影与票根收藏",
   "short_name": "剧影匣",
-  "description": "个人电视剧、动漫与动画片收藏清单，支持海报封面、情节介绍、个人评分与 GitHub 私有仓库同步。",
+  "description": "个人电影票根、电视剧、动漫与动画片收藏应用，支持海报墙、片单、色彩光谱墙与 GitHub 私有仓库同步。",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait-primary",
-  "background_color": "#0e1015",
-  "theme_color": "#0e1015",
+  "background_color": "#4e425c",
+  "theme_color": "#9d737e",
   "lang": "zh-CN",
   "categories": ["entertainment", "lifestyle", "utilities"],
   "icons": [
