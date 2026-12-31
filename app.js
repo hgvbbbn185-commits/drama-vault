@@ -564,6 +564,11 @@ function openDetailModal(id) {
   renderDetailModal(show);
   $('detail-modal').classList.remove('hidden');
   document.body.style.overflow = 'hidden';
+  try {
+    if (!window.history.state || window.history.state.modal !== 'detail') {
+      window.history.pushState({ modal: 'detail' }, '');
+    }
+  } catch {}
 }
 
 function renderDetailModal(show) {
@@ -713,6 +718,11 @@ function openEditorModal(show = null) {
 
   $('editor-modal').classList.remove('hidden');
   document.body.style.overflow = 'hidden';
+  try {
+    if (!window.history.state || window.history.state.modal !== 'editor') {
+      window.history.pushState({ modal: 'editor' }, '');
+    }
+  } catch {}
 }
 
 function closeEditorModal() {
@@ -929,14 +939,37 @@ async function handleSaveGitHubConfig(e) {
 }
 
 // Export / Import JSON
-function exportBackupJson() {
+async function exportBackupJson() {
   const payload = JSON.stringify(state.dataset, null, 2);
+  const dateTag = new Date().toISOString().slice(0, 10);
+  const filename = `drama-vault-backup-${dateTag}.json`;
+  const isNativeAndroid = Boolean(window.Capacitor?.isNativePlatform?.());
+
+  if (isNativeAndroid) {
+    try {
+      const file = new File([payload], filename, { type: 'application/json' });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({ title: '剧影匣备份', files: [file] });
+        showToast(`已唤起系统分享导出（共 ${state.dataset.items.length} 部）`);
+        return;
+      }
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+    }
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(payload);
+        showToast(`已复制 JSON 备份到剪贴板（共 ${state.dataset.items.length} 部），可粘贴到备忘录保存`, '', null, 4000);
+        return;
+      }
+    } catch {}
+  }
+
   const blob = new Blob([payload], { type: 'application/json;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
-  const dateTag = new Date().toISOString().slice(0, 10);
   a.href = url;
-  a.download = `drama-vault-backup-${dateTag}.json`;
+  a.download = filename;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
   showToast(`已导出 ${state.dataset.items.length} 条记录备份`);
@@ -965,14 +998,22 @@ async function importBackupJson(file) {
 
 // PWA Install & Service Worker
 function initPWA() {
+  const isNative = Boolean(window.Capacitor?.isNativePlatform?.());
   const isStandalone =
+    isNative ||
     window.matchMedia('(display-mode: standalone)').matches ||
     window.navigator.standalone === true;
 
   if (isStandalone) {
-    $('pwa-status-badge').textContent = '已作为 App 运行';
+    $('pwa-status-badge').textContent = isNative ? '安卓原生 App' : '已作为 App 运行';
     $('pwa-manual-guide').classList.add('hidden');
-    $('pwa-install-desc').textContent = '当前已通过手机桌面独立应用打开，支持离线浏览。';
+    $('pwa-install-desc').textContent = isNative
+      ? '当前已通过安卓原生安装包运行，离线可用，数据仅保存在本机及你的私有仓库。'
+      : '当前已通过手机桌面独立应用打开，支持离线浏览。';
+  }
+
+  if (isNative) {
+    return;
   }
 
   window.addEventListener('beforeinstallprompt', (e) => {
@@ -1294,6 +1335,13 @@ function bindEvents() {
   $('btn-confirm-ok').addEventListener('click', () => closeConfirm(true));
   $('confirm-modal').addEventListener('click', (e) => {
     if (e.target === $('confirm-modal')) closeConfirm(false);
+  });
+
+  // Android hardware back gesture closes open modals cleanly
+  window.addEventListener('popstate', () => {
+    if (!$('confirm-modal').classList.contains('hidden')) closeConfirm(false);
+    else if (!$('editor-modal').classList.contains('hidden')) closeEditorModal();
+    else if (!$('detail-modal').classList.contains('hidden')) closeDetailModal();
   });
 
   // Keyboard Escape
