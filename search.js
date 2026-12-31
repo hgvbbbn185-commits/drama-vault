@@ -530,13 +530,34 @@ export async function searchShowsOnline(keyword, { categoryHint = 'all', tmdbKey
   const results = await runFastParallel(providers, 1800, 7500);
 
   const seen = new Set();
-  return results.filter((item) => {
+  const deduped = results.filter((item) => {
     if (!item || !item.title) return false;
     const dedupKey = `${item.source}:${item.sourceId}`;
     if (seen.has(dedupKey)) return false;
     seen.add(dedupKey);
     return true;
   });
+
+  // Rank exact/Chinese-matching titles & items with posters/summaries higher
+  const qLower = q.toLowerCase();
+  const queryHasChinese = /[\u4e00-\u9fa5]/.test(q);
+  const scoreItem = (item) => {
+    let s = 0;
+    const tLower = item.title.toLowerCase();
+    if (tLower === qLower) s += 100;
+    else if (tLower.includes(qLower)) s += 60;
+    if (queryHasChinese && /[\u4e00-\u9fa5]/.test(item.title)) s += 40;
+    if (item.source === 'douban') s += 25;
+    if (item.source === 'tmdb-movie' || item.source === 'tmdb-tv') s += 22;
+    if (item.source === 'bangumi') s += 18;
+    if (item.poster) s += 10;
+    if (item.summary) s += 12;
+    if (categoryHint !== 'all' && item.category === categoryHint) s += 15;
+    return s;
+  };
+
+  deduped.sort((a, b) => scoreItem(b) - scoreItem(a));
+  return deduped;
 }
 
 // ==================== DETAIL ENRICHMENT ON SELECTION ====================
