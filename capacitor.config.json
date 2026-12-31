@@ -5,5 +5,10 @@
   "android": {
     "allowMixedContent": true,
     "backgroundColor": "#4e425c"
+  },
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": true
+    }
   }
 }

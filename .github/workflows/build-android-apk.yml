@@ -79,11 +79,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v2.0.0"
+          TAG="v2.1.0"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" drama-vault-android.apk --clobber
           else
             gh release create "$TAG" drama-vault-android.apk \
               --title "剧影匣 Android APK ($TAG)" \
-              --notes "直接下载下方 drama-vault-android.apk 到安卓手机安装即可（免费、离线可用、支持电影票根与私有仓库同步）。"
+              --notes "修复安卓手机端联网搜索：开启 CapacitorHttp 原生网络通道，新增豆瓣公开检索 + Apple 影视中文库 + Bangumi + TVMaze 多源并行快返。"
           fi

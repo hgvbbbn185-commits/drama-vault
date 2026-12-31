@@ -20,7 +20,7 @@ import {
   syncWithGitHub,
   verifyRepository,
 } from './sync.js';
-import { enrichSearchResult, searchShowsOnline } from './search.js';
+import { enrichSearchResult, searchShowsOnline } from './search.js?v=202605';
 import {
   exportMovieTicketPng,
   exportSpectrumWallPng,
@@ -1332,7 +1332,9 @@ async function handleOnlineSearch() {
     });
     state.onlineResults = res;
     if (res.length === 0) {
-      statusEl.textContent = '未搜到匹配项，可换关键词或直接手动填写。';
+      statusEl.textContent = navigator.onLine
+        ? '未搜到匹配项，可缩短关键词（如去掉年份/副标题）重试，或直接手动填写。'
+        : '当前设备处于离线状态，联网后再搜索，或直接手动填写。';
       return;
     }
     statusEl.textContent = `找到 ${res.length} 条结果，点击自动填充：`;
@@ -1343,7 +1345,7 @@ async function handleOnlineSearch() {
           ${isSafeImg(r.poster) ? `<img class="online-thumb" src="${esc(r.poster)}" alt="" referrerpolicy="no-referrer">` : `<div class="online-thumb"></div>`}
           <div class="online-meta">
             <div class="online-title">${esc(r.title)}</div>
-            <div class="online-sub">${CAT_LABELS[r.category]} ${r.year ? `· ${esc(r.year)}` : ''} · ${r.source.startsWith('tmdb') ? 'TMDB' : 'Bangumi'}</div>
+            <div class="online-sub">${CAT_LABELS[r.category]} ${r.year ? `· ${esc(r.year)}` : ''} · ${esc(r.sourceLabel || '在线库')}</div>
             <div class="online-plot">${esc(r.summary || '点击自动拉取完整情节介绍')}</div>
           </div>
         </button>
@@ -1823,7 +1825,7 @@ function bindEvents() {
 
   $('btn-online-search').addEventListener('click', handleOnlineSearch);
   $('online-search-input').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
+    if (e.key === 'Enter' || e.keyCode === 13) {
       e.preventDefault();
       handleOnlineSearch();
     }
