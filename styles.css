@@ -305,12 +305,14 @@ body[data-tab-bg="settings"] .ambient-bg {
 }
 
 .filter-triggers {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
   overflow-x: auto;
   scrollbar-width: none;
-  padding: 4px 0;
+  padding: 4px 6px 4px 0;
 }
 
 .filter-triggers::-webkit-scrollbar {
@@ -1809,7 +1811,7 @@ body[data-tab-bg="settings"] .ambient-bg {
   gap: 10px;
 }
 
-.sub-label { font-size: 13px; font-weight: 600; color: var(--text-2); }
+.sub-label { font-size: 13px; font-weight: 600; color: var(--text-2); flex-shrink: 0; white-space: nowrap; }
 .inset-val { font-size: 13px; color: #fff; font-weight: 600; text-align: right; }
 
 .seg-group {

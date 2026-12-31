@@ -35,53 +35,28 @@ jobs:
           npx cap add android
           npx cap sync android
 
-      - name: Apply custom app launcher icons and theme polish
+      - name: Apply pre-generated custom launcher icons and status bar color
         run: |
-          python3 - << 'PYEOF'
-          import os, subprocess
-          src = 'icons/icon-512.png'
-          res_dir = 'android/app/src/main/res'
-          sizes = {
-            'mipmap-mdpi': 48,
-            'mipmap-hdpi': 72,
-            'mipmap-xhdpi': 96,
-            'mipmap-xxhdpi': 144,
-            'mipmap-xxxhdpi': 192,
-          }
-          try:
-            from PIL import Image
-            base = Image.open(src).convert('RGBA')
-            for folder, px in sizes.items():
-              d = os.path.join(res_dir, folder)
-              os.makedirs(d, exist_ok=True)
-              resized = base.resize((px, px), Image.Resampling.LANCZOS)
-              for name in ('ic_launcher.png', 'ic_launcher_round.png', 'ic_launcher_foreground.png'):
-                resized.save(os.path.join(d, name), 'PNG')
-            print('Applied launcher icons via Pillow')
-          except Exception as e:
-            print('Pillow unavailable, trying ImageMagick:', e)
-            for folder, px in sizes.items():
-              d = os.path.join(res_dir, folder)
-              os.makedirs(d, exist_ok=True)
-              for name in ('ic_launcher.png', 'ic_launcher_round.png', 'ic_launcher_foreground.png'):
-                subprocess.run(['convert', src, '-resize', f'{px}x{px}', os.path.join(d, name)], check=False)
-
-          # Remove adaptive XML overrides so PNG icons render cleanly on all Android launchers
-          anydpi = os.path.join(res_dir, 'mipmap-anydpi-v26')
-          if os.path.isdir(anydpi):
-            for fn in os.listdir(anydpi):
-              if fn.endswith('.xml'):
-                os.remove(os.path.join(anydpi, fn))
-
-          # Match Android status bar color with ambient header
-          colors_xml = os.path.join(res_dir, 'values', 'colors.xml')
-          if os.path.exists(colors_xml):
-            with open(colors_xml, 'r', encoding='utf-8') as f:
-              txt = f.read()
-            txt = txt.replace('#3F51B5', '#7d6378').replace('#303F9F', '#685266').replace('#FF4081', '#ffd166')
-            with open(colors_xml, 'w', encoding='utf-8') as f:
-              f.write(txt)
-          PYEOF
+          set -e
+          RES="android/app/src/main/res"
+          declare -A MAP=(
+            ["mipmap-mdpi"]="icons/android/ic_launcher-48.png"
+            ["mipmap-hdpi"]="icons/android/ic_launcher-72.png"
+            ["mipmap-xhdpi"]="icons/android/ic_launcher-96.png"
+            ["mipmap-xxhdpi"]="icons/android/ic_launcher-144.png"
+            ["mipmap-xxxhdpi"]="icons/android/ic_launcher-192.png"
+          )
+          for dir in "${!MAP[@]}"; do
+            mkdir -p "$RES/$dir"
+            cp "${MAP[$dir]}" "$RES/$dir/ic_launcher.png"
+            cp "${MAP[$dir]}" "$RES/$dir/ic_launcher_round.png"
+            cp "${MAP[$dir]}" "$RES/$dir/ic_launcher_foreground.png"
+          done
+          rm -rf "$RES/mipmap-anydpi-v26"
+          if [ -f "$RES/values/colors.xml" ]; then
+            sed -i 's/#3F51B5/#7d6378/g; s/#303F9F/#685266/g; s/#FF4081/#ffd166/g' "$RES/values/colors.xml"
+          fi
+          echo "Applied custom Android icons successfully."
 
       - name: Build Android APK (Gradle)
         working-directory: android

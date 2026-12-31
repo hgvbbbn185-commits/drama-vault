@@ -458,7 +458,7 @@ export function getSampleItems() {
       category: 'movie',
       status: 'watched',
       rating: 5.0,
-      poster: 'https://lain.bgm.tv/pic/cover/l/28/9f/311_62a84.jpg',
+      poster: 'https://lain.bgm.tv/pic/cover/l/9d/fc/311_GAg3x.jpg',
       posterColor: '#264653',
       posterAccent: '#e76f51',
       summary:
@@ -487,7 +487,7 @@ export function getSampleItems() {
       category: 'movie',
       status: 'watched',
       rating: 4.5,
-      poster: 'https://lain.bgm.tv/pic/cover/l/4c/06/160209_422A8.jpg',
+      poster: 'https://lain.bgm.tv/pic/cover/l/20/15/160209_2UzU8.jpg',
       posterColor: '#1d3557',
       posterAccent: '#e63946',
       summary:
