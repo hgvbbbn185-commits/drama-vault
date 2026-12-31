@@ -1,0 +1,14 @@
+{
+  "appId": "com.dramavault.lite",
+  "appName": "剧影匣",
+  "webDir": "www-share",
+  "android": {
+    "allowMixedContent": true,
+    "backgroundColor": "#4e425c"
+  },
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": true
+    }
+  }
+}

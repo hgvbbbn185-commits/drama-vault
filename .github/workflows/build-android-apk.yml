@@ -9,7 +9,7 @@ permissions:
   contents: write
 
 jobs:
-  build-apk:
+  build-apks:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -29,14 +29,9 @@ jobs:
       - name: Install Capacitor dependencies
         run: npm install --no-audit --no-fund
 
-      - name: Prepare web bundle and add Android platform
+      - name: Helper script to patch Android icons and theme
         run: |
-          npm run prepare:www
-          npx cap add android
-          npx cap sync android
-
-      - name: Apply pre-generated custom launcher icons and status bar color
-        run: |
+          cat << 'EOF' > patch-android.sh
           set -e
           RES="android/app/src/main/res"
           declare -A MAP=(
@@ -56,43 +51,61 @@ jobs:
           if [ -f "$RES/values/colors.xml" ]; then
             sed -i 's/#3F51B5/#7d6378/g; s/#303F9F/#685266/g; s/#FF4081/#ffd166/g' "$RES/values/colors.xml"
           fi
-          echo "Applied custom Android icons successfully."
+          EOF
+          chmod +x patch-android.sh
 
-      - name: Build Android APK (Gradle)
-        working-directory: android
+      - name: Build Personal Sync APK (drama-vault-android.apk)
         run: |
-          chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
-
-      - name: Rename APK output
-        run: |
+          npm run prepare:www
+          rm -rf android
+          npx cap add android
+          npx cap sync android
+          ./patch-android.sh
+          (cd android && chmod +x gradlew && ./gradlew assembleDebug --no-daemon)
           cp android/app/build/outputs/apk/debug/app-debug.apk drama-vault-android.apk
           ls -lh drama-vault-android.apk
 
-      - name: Upload APK workflow artifact
+      - name: Build Clean Share Edition APK (drama-vault-share.apk)
+        run: |
+          node scripts/prepare-www-share.mjs
+          cp capacitor.config.json capacitor.config.personal.bak
+          cp capacitor.share.config.json capacitor.config.json
+          rm -rf android
+          npx cap add android
+          npx cap sync android
+          ./patch-android.sh
+          (cd android && chmod +x gradlew && ./gradlew assembleDebug --no-daemon)
+          cp android/app/build/outputs/apk/debug/app-debug.apk drama-vault-share.apk
+          mv capacitor.config.personal.bak capacitor.config.json
+          ls -lh drama-vault-share.apk
+
+      - name: Upload APK workflow artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: drama-vault-android-apk
-          path: drama-vault-android.apk
+          name: drama-vault-apks
+          path: |
+            drama-vault-android.apk
+            drama-vault-share.apk
 
-      - name: Publish APK to GitHub Releases
+      - name: Publish APKs to GitHub Releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -e
-          TAG="v2.2.0"
+          TAG="v2.2.1"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" \
               --target "${GITHUB_SHA}" \
-              --title "剧影匣 Android APK ($TAG)" \
-              --notes "移除情节介绍字段，全面升级海报稳定加载：支持多分辨率自动降级、安卓 CapacitorHttp 原生下载并本地缓存压缩（离线永不裂图）以及卡片自愈补救。"
+              --title "剧影匣 Android APK ($TAG · 含纯净分享版)" \
+              --notes "提供两个安装包：\n- **drama-vault-share.apk（推荐发给朋友）**：纯净本地版，彻底移除所有云端同步/密钥/个人账号相关设置，仅存本机并支持 JSON 备份；\n- **drama-vault-android.apk（自用完整版）**：支持私有仓库多端同步。"
           fi
-          for attempt in 1 2 3; do
-            if gh release upload "$TAG" drama-vault-android.apk --clobber; then
-              echo "Uploaded APK to release $TAG"
-              exit 0
-            fi
-            echo "Upload attempt $attempt failed, retrying..."
-            sleep 5
+          for apk in drama-vault-share.apk drama-vault-android.apk; do
+            for attempt in 1 2 3; do
+              if gh release upload "$TAG" "$apk" --clobber; then
+                echo "Uploaded $apk"
+                break
+              fi
+              echo "Upload attempt $attempt for $apk failed, retrying..."
+              sleep 5
+            done
           done
-          exit 1

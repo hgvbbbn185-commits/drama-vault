@@ -6,7 +6,7 @@ import { compressDataUrlImage } from './storage.js?v=202606';
 const BGM_API = 'https://api.bgm.tv';
 const TMDB_API = 'https://api.themoviedb.org/3';
 const TMDB_IMG = 'https://image.tmdb.org/t/p/w500';
-const NATIVE_UA = 'DramaVault/2.2 (Android; +https://github.com/hgvbbbn185-commits/drama-vault)';
+const NATIVE_UA = 'DramaVault/2.2 (Android)';
 const MOBILE_UA =
   'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36';
 

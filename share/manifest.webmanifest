@@ -1,0 +1,17 @@
+{
+  "name": "剧影匣 · 光影与票根收藏",
+  "short_name": "剧影匣",
+  "description": "个人电影票根、电视剧、动漫与动画片本地收藏应用，支持海报墙、片单与色彩光谱墙。",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#4e425c",
+  "theme_color": "#9d737e",
+  "lang": "zh-CN",
+  "icons": [
+    { "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "./icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "./icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
