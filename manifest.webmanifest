@@ -1,0 +1,33 @@
+{
+  "name": "剧影匣 · 个人追剧与动漫收藏",
+  "short_name": "剧影匣",
+  "description": "个人电视剧、动漫与动画片收藏清单，支持海报封面、情节介绍、个人评分与 GitHub 私有仓库同步。",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#0e1015",
+  "theme_color": "#0e1015",
+  "lang": "zh-CN",
+  "categories": ["entertainment", "lifestyle", "utilities"],
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

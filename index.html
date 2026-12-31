@@ -1,0 +1,526 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0e1015" id="meta-theme-color">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="description" content="个人电视剧、动漫与动画片收藏清单，支持海报封面、情节介绍、个人评分与 GitHub 私有仓库同步。">
+  <title>剧影匣 · 个人追剧收藏</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
+  <link rel="apple-touch-icon" href="./icons/icon-192.png">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top App Bar -->
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand">
+          <img src="./icons/icon-192.png" alt="剧影匣" class="brand-icon" width="30" height="30">
+          <div class="brand-text">
+            <h1 class="brand-title">剧影匣</h1>
+            <span class="brand-sub" id="topbar-subtitle">在看与看过清单</span>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <button type="button" id="btn-sync-pill" class="sync-pill" title="点击同步或配置 GitHub 私有仓库">
+            <span class="sync-dot" id="sync-dot"></span>
+            <span id="sync-pill-text">本地模式</span>
+          </button>
+          <button type="button" id="btn-view-toggle" class="icon-btn" aria-label="切换视图" title="切换海报墙 / 列表视图">
+            <svg id="icon-view-grid" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+            <svg id="icon-view-list" class="hidden" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/></svg>
+          </button>
+          <button type="button" id="btn-theme-toggle" class="icon-btn" aria-label="切换深浅主题" title="切换深色 / 浅色模式">
+            <svg id="icon-sun" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+            <svg id="icon-moon" class="hidden" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Scroll Content -->
+    <main class="main-content" id="main-content">
+      <!-- Library View (watching / watched / all) -->
+      <section id="view-library" class="view-section">
+        <!-- Search & Sort Controls -->
+        <div class="controls-bar">
+          <div class="search-box">
+            <svg class="search-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input type="search" id="local-search-input" placeholder="搜索剧名、简介、标签或短评…" autocomplete="off">
+            <button type="button" id="btn-clear-search" class="clear-input-btn hidden" aria-label="清空搜索">×</button>
+          </div>
+          <select id="sort-select" class="sort-select" aria-label="排序方式">
+            <option value="updatedAt">最近更新</option>
+            <option value="rating">评分最高</option>
+            <option value="year">年份最新</option>
+            <option value="title">剧名排序</option>
+          </select>
+        </div>
+
+        <!-- Category Chips -->
+        <div class="chips-row" id="category-chips" role="tablist" aria-label="内容分类">
+          <button type="button" class="chip active" data-category="all">全部 <span class="chip-count" data-count-cat="all">0</span></button>
+          <button type="button" class="chip" data-category="tv">电视剧 <span class="chip-count" data-count-cat="tv">0</span></button>
+          <button type="button" class="chip" data-category="anime">动漫 <span class="chip-count" data-count-cat="anime">0</span></button>
+          <button type="button" class="chip" data-category="cartoon">动画片 <span class="chip-count" data-count-cat="cartoon">0</span></button>
+        </div>
+
+        <!-- Extra Status Sub-Filter (only visible on "全部" tab) -->
+        <div class="chips-row sub-chips hidden" id="all-status-chips">
+          <button type="button" class="chip small active" data-substatus="all">全部状态</button>
+          <button type="button" class="chip small" data-substatus="watching">在看</button>
+          <button type="button" class="chip small" data-substatus="watched">看过</button>
+          <button type="button" class="chip small" data-substatus="wish">想看</button>
+        </div>
+
+        <!-- Shows Container -->
+        <div id="shows-container" class="shows-grid" aria-live="polite"></div>
+
+        <!-- Empty State -->
+        <div id="empty-state" class="empty-state hidden">
+          <div class="empty-illustration" aria-hidden="true">🎬</div>
+          <h2 id="empty-title">还没有收藏剧集</h2>
+          <p id="empty-desc">点底部「+」按钮搜索剧名，自动填入海报封面与情节介绍，记录你的追剧清单。</p>
+          <div class="empty-actions">
+            <button type="button" id="btn-empty-add" class="btn primary">＋ 添加第一部剧</button>
+            <button type="button" id="btn-empty-sample" class="btn ghost">导入 3 部示例体验</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Settings & Stats View -->
+      <section id="view-settings" class="view-section hidden">
+        <!-- Stats Dashboard -->
+        <div class="panel-card">
+          <div class="panel-header">
+            <h2>观影数据总览</h2>
+            <span class="badge-soft" id="stat-avg-rating">均分 --</span>
+          </div>
+          <div class="stats-grid">
+            <div class="stat-box">
+              <div class="stat-value" id="stat-total">0</div>
+              <div class="stat-label">总收藏</div>
+            </div>
+            <div class="stat-box accent-watching">
+              <div class="stat-value" id="stat-watching">0</div>
+              <div class="stat-label">在看</div>
+            </div>
+            <div class="stat-box accent-watched">
+              <div class="stat-value" id="stat-watched">0</div>
+              <div class="stat-label">看过</div>
+            </div>
+            <div class="stat-box accent-wish">
+              <div class="stat-value" id="stat-wish">0</div>
+              <div class="stat-label">想看</div>
+            </div>
+          </div>
+          <div class="cat-breakdown">
+            <div class="cat-bar-labels">
+              <span>电视剧 <strong id="stat-tv">0</strong></span>
+              <span>动漫 <strong id="stat-anime">0</strong></span>
+              <span>动画片 <strong id="stat-cartoon">0</strong></span>
+            </div>
+            <div class="cat-bar-track" aria-hidden="true">
+              <div class="cat-bar-seg seg-tv" id="bar-tv" style="width: 33%"></div>
+              <div class="cat-bar-seg seg-anime" id="bar-anime" style="width: 33%"></div>
+              <div class="cat-bar-seg seg-cartoon" id="bar-cartoon" style="width: 34%"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Install PWA Banner -->
+        <div class="panel-card install-card" id="install-pwa-card">
+          <div class="panel-header">
+            <h2>📱 安装到安卓手机桌面</h2>
+            <span class="badge-soft" id="pwa-status-badge">PWA 就绪</span>
+          </div>
+          <p class="panel-note" id="pwa-install-desc">
+            安装后桌面会生成独立「剧影匣」图标，点开全屏无地址栏，支持离线查看。
+          </p>
+          <button type="button" id="btn-install-pwa" class="btn primary full-width hidden">一键安装到手机桌面</button>
+          <div id="pwa-manual-guide" class="mini-steps">
+            <div>1. 使用安卓 <strong>Chrome / Edge</strong> 打开本页面</div>
+            <div>2. 点击右上角菜单 <strong>⋮</strong> → 选择 <strong>「添加到主屏幕 / 安装应用」</strong></div>
+          </div>
+        </div>
+
+        <!-- GitHub Private Repo Sync -->
+        <div class="panel-card">
+          <div class="panel-header">
+            <h2>🔒 GitHub 私有仓库同步</h2>
+            <span class="badge-soft" id="gh-sync-badge">未连接</span>
+          </div>
+          <p class="panel-note">
+            你的观影记录、评分、短评与上传海报仅同步到你自己的 <strong>Private 私有仓库</strong>。Token 只保存在本机浏览器本地，不会上传到任何服务器。
+          </p>
+          <div id="gh-privacy-warning" class="alert-warning hidden">
+            ⚠️ 检测到所填仓库目前为公开（Public），建议在 GitHub 仓库 Settings 中改为 Private 以保护隐私。
+          </div>
+
+          <form id="gh-sync-form" class="form-stack">
+            <div class="form-row-2">
+              <label class="field">
+                <span>GitHub 用户名</span>
+                <input type="text" id="gh-owner" placeholder="例如：your-username" autocomplete="username">
+              </label>
+              <label class="field">
+                <span>私有数据仓库名</span>
+                <input type="text" id="gh-repo" placeholder="drama-vault-data" value="drama-vault-data">
+              </label>
+            </div>
+            <div class="form-row-2">
+              <label class="field">
+                <span>分支（默认 main）</span>
+                <input type="text" id="gh-branch" placeholder="main" value="main">
+              </label>
+              <label class="field checkbox-field">
+                <span>自动同步开关</span>
+                <label class="switch-row">
+                  <input type="checkbox" id="gh-autosync" checked>
+                  <span>增删改后自动同步</span>
+                </label>
+              </label>
+            </div>
+            <label class="field">
+              <span>Fine-grained Personal Access Token（仅授权私有数据仓库）</span>
+              <div class="password-wrap">
+                <input type="password" id="gh-token" placeholder="github_pat_..." autocomplete="off">
+                <button type="button" id="btn-toggle-token" class="btn-inline">显示</button>
+              </div>
+            </label>
+            <div class="btn-row">
+              <button type="submit" id="btn-gh-save-sync" class="btn primary">保存并立即同步</button>
+              <button type="button" id="btn-gh-clear" class="btn danger-ghost">清除本地 Token</button>
+            </div>
+            <div class="sync-meta" id="gh-last-sync-text">尚未与云端同步</div>
+          </form>
+
+          <details class="guide-details">
+            <summary>如何 3 步创建最小权限的 GitHub Token？</summary>
+            <ol class="guide-list">
+              <li>打开 <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">GitHub Fine-grained Token 创建页</a>（需登录）。</li>
+              <li><strong>Repository access</strong> 选择 <strong>Only select repositories</strong> → 只勾选你的私有数据仓库（如 <code>drama-vault-data</code>）。</li>
+              <li>展开 <strong>Repository permissions</strong> → 将 <strong>Contents</strong> 设为 <strong>Read and write</strong>，其余保持 No access → 点底部生成并粘贴到上方。</li>
+            </ol>
+          </details>
+        </div>
+
+        <!-- Optional TMDB Key -->
+        <div class="panel-card">
+          <div class="panel-header">
+            <h2>🌐 搜索数据源增强（可选）</h2>
+          </div>
+          <p class="panel-note">
+            默认已内置 <strong>Bangumi 番组计划</strong> 公开搜索（免配置即可搜动漫、动画片和常见电视剧）。若常看冷门欧美剧/韩剧，可选填免费的 TMDB API Key / Read Access Token（仅存本机）。
+          </p>
+          <div class="form-stack">
+            <label class="field">
+              <span>TMDB API Key 或 Read Access Token（可选）</span>
+              <input type="password" id="tmdb-key-input" placeholder="留空则仅使用内置 Bangumi 搜索" autocomplete="off">
+            </label>
+            <div>
+              <button type="button" id="btn-save-tmdb" class="btn secondary">保存 TMDB 设置</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Local Backup & Tools -->
+        <div class="panel-card">
+          <div class="panel-header">
+            <h2>💾 本地备份与数据管理</h2>
+          </div>
+          <div class="btn-grid-2">
+            <button type="button" id="btn-export-json" class="btn secondary">导出 JSON 备份</button>
+            <button type="button" id="btn-import-json" class="btn secondary">导入 JSON 恢复</button>
+            <button type="button" id="btn-load-samples" class="btn ghost">添加 3 部示例剧集</button>
+            <button type="button" id="btn-clear-local" class="btn danger-ghost">清空本机数据</button>
+          </div>
+          <input type="file" id="import-file-input" accept="application/json,.json" class="hidden">
+        </div>
+      </section>
+    </main>
+
+    <!-- Bottom Navigation Bar (Android Mobile Native Style) -->
+    <nav class="bottom-nav" aria-label="主导航">
+      <button type="button" class="nav-item active" data-tab="watching">
+        <span class="nav-icon-wrap">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+          <span class="nav-badge hidden" id="badge-watching">0</span>
+        </span>
+        <span class="nav-label">在看</span>
+      </button>
+
+      <button type="button" class="nav-item" data-tab="watched">
+        <span class="nav-icon-wrap">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+          <span class="nav-badge hidden" id="badge-watched">0</span>
+        </span>
+        <span class="nav-label">看过</span>
+      </button>
+
+      <button type="button" class="nav-fab" id="btn-nav-add" aria-label="添加电视剧或动漫">
+        <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+      </button>
+
+      <button type="button" class="nav-item" data-tab="all">
+        <span class="nav-icon-wrap">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="18" rx="2"/><line x1="7" y1="3" x2="7" y2="21"/><line x1="17" y1="3" x2="17" y2="21"/><line x1="2" y1="9" x2="7" y2="9"/><line x1="2" y1="15" x2="7" y2="15"/><line x1="17" y1="9" x2="22" y2="9"/><line x1="17" y1="15" x2="22" y2="15"/></svg>
+        </span>
+        <span class="nav-label">全部</span>
+      </button>
+
+      <button type="button" class="nav-item" data-tab="settings">
+        <span class="nav-icon-wrap">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </span>
+        <span class="nav-label">我的</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Detail Sheet Modal -->
+  <div id="detail-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="detail-title">
+    <div class="sheet detail-sheet">
+      <button type="button" class="sheet-close-float" id="btn-close-detail" aria-label="关闭详情">×</button>
+      <div class="detail-hero" id="detail-hero">
+        <div class="detail-hero-bg" id="detail-hero-bg"></div>
+        <div class="detail-hero-content">
+          <div class="detail-poster-wrap" id="detail-poster-wrap"></div>
+          <div class="detail-head-meta">
+            <div class="detail-badges" id="detail-badges"></div>
+            <h2 id="detail-title" class="detail-title"></h2>
+            <p id="detail-orig-title" class="detail-orig-title"></p>
+            <div id="detail-meta-line" class="detail-meta-line"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="detail-body">
+        <!-- Quick Status & Progress -->
+        <div class="detail-card">
+          <div class="detail-card-row">
+            <span class="section-label">观看状态</span>
+            <div class="segmented" id="detail-status-switch">
+              <button type="button" class="seg-btn" data-set-status="watching">在看</button>
+              <button type="button" class="seg-btn" data-set-status="watched">看过</button>
+              <button type="button" class="seg-btn" data-set-status="wish">想看</button>
+            </div>
+          </div>
+          <div class="detail-card-row progress-row" id="detail-progress-row">
+            <span class="section-label">观看进度</span>
+            <div class="ep-stepper">
+              <button type="button" class="step-btn" id="btn-detail-ep-minus" aria-label="减少一集">−1</button>
+              <span class="ep-readout" id="detail-ep-readout">0 / 0 集</span>
+              <button type="button" class="step-btn primary" id="btn-detail-ep-plus" aria-label="增加一集">+1 集</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Interactive Personal Rating -->
+        <div class="detail-card">
+          <div class="detail-card-row">
+            <span class="section-label">个人评分</span>
+            <span class="rating-big-value" id="detail-rating-text">未评分</span>
+          </div>
+          <div class="detail-rating-controls">
+            <div class="stars-display interactive" id="detail-stars" role="group" aria-label="快速星级评分"></div>
+            <div class="rating-fine-row">
+              <button type="button" class="mini-pill" id="btn-rating-minus">−0.5</button>
+              <input type="range" id="detail-rating-slider" min="0" max="10" step="0.5" value="0" aria-label="评分滑块">
+              <button type="button" class="mini-pill" id="btn-rating-plus">+0.5</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tags -->
+        <div id="detail-tags-block" class="detail-tags hidden"></div>
+
+        <!-- Plot Summary -->
+        <div class="detail-text-block">
+          <h3>情节介绍</h3>
+          <p id="detail-summary" class="detail-paragraph"></p>
+        </div>
+
+        <!-- Personal Notes -->
+        <div class="detail-text-block" id="detail-notes-block">
+          <h3>个人短评 / 笔记</h3>
+          <p id="detail-notes" class="detail-paragraph note-quote"></p>
+        </div>
+
+        <div class="detail-timestamps" id="detail-timestamps"></div>
+      </div>
+
+      <div class="sheet-footer">
+        <button type="button" id="btn-detail-delete" class="btn danger-ghost">删除记录</button>
+        <button type="button" id="btn-detail-edit" class="btn primary">编辑信息</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add / Edit Show Modal -->
+  <div id="editor-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="editor-modal-title">
+    <div class="sheet editor-sheet">
+      <div class="sheet-header">
+        <h2 id="editor-modal-title">添加收藏</h2>
+        <button type="button" class="icon-btn" id="btn-close-editor" aria-label="关闭表单">×</button>
+      </div>
+
+      <div class="editor-scroll">
+        <!-- Online Auto-Fill Search -->
+        <div class="autofill-box">
+          <div class="autofill-head">
+            <span>🔍 联网搜剧自动填简介与海报</span>
+            <select id="online-cat-hint" class="mini-select" aria-label="搜索分类">
+              <option value="all">全部</option>
+              <option value="anime">动漫 / 动画片</option>
+              <option value="tv">电视剧</option>
+            </select>
+          </div>
+          <div class="autofill-input-row">
+            <input type="search" id="online-search-input" placeholder="输入剧名，如：葬送的芙莉莲、三体、猫和老鼠…" autocomplete="off">
+            <button type="button" id="btn-online-search" class="btn primary compact">搜索</button>
+          </div>
+          <div id="online-search-status" class="autofill-status hidden"></div>
+          <div id="online-search-results" class="online-results hidden"></div>
+        </div>
+
+        <!-- Show Form -->
+        <form id="show-form" class="form-stack">
+          <input type="hidden" id="field-id">
+          <input type="hidden" id="field-source-id">
+
+          <!-- Poster Cover Picker -->
+          <div class="poster-editor-row">
+            <div class="poster-preview-box" id="editor-poster-preview">
+              <span class="poster-placeholder-text">海报预览</span>
+            </div>
+            <div class="poster-editor-controls">
+              <label class="field">
+                <span>海报封面图片链接</span>
+                <input type="text" inputmode="url" id="field-poster" placeholder="搜索自动填入，或粘贴图片网址">
+              </label>
+              <div class="poster-btn-row">
+                <button type="button" id="btn-upload-poster" class="btn secondary compact">📷 从相册选海报</button>
+                <button type="button" id="btn-clear-poster" class="btn ghost compact">清空</button>
+              </div>
+              <input type="file" id="poster-file-input" accept="image/*" class="hidden">
+            </div>
+          </div>
+
+          <label class="field">
+            <span>剧名 <strong class="req">*</strong></span>
+            <input type="text" id="field-title" placeholder="例如：葬送的芙莉莲 / 漫长的季节" required>
+          </label>
+
+          <label class="field">
+            <span>原名 / 别名（选填）</span>
+            <input type="text" id="field-orig-title" placeholder="例如：葬送のフリーレン / Breaking Bad">
+          </label>
+
+          <div class="form-row-2">
+            <label class="field">
+              <span>分类</span>
+              <select id="field-category">
+                <option value="tv">电视剧</option>
+                <option value="anime">动漫</option>
+                <option value="cartoon">动画片</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>观看状态</span>
+              <select id="field-status">
+                <option value="watching">在看</option>
+                <option value="watched">看过</option>
+                <option value="wish">想看</option>
+              </select>
+            </label>
+          </div>
+
+          <!-- Personal Rating Field -->
+          <div class="rating-editor-box">
+            <div class="rating-editor-head">
+              <span>个人评分（0–10 分）</span>
+              <strong class="rating-score-pill" id="editor-rating-label">未评分</strong>
+            </div>
+            <div class="stars-display" id="editor-stars-preview" aria-hidden="true"></div>
+            <input type="range" id="field-rating" min="0" max="10" step="0.5" value="0">
+            <div class="quick-score-row">
+              <button type="button" class="mini-pill" data-quick-score="0">未评</button>
+              <button type="button" class="mini-pill" data-quick-score="6">6.0</button>
+              <button type="button" class="mini-pill" data-quick-score="7.5">7.5</button>
+              <button type="button" class="mini-pill" data-quick-score="8.5">8.5</button>
+              <button type="button" class="mini-pill" data-quick-score="9">9.0</button>
+              <button type="button" class="mini-pill" data-quick-score="10">10</button>
+            </div>
+          </div>
+
+          <div class="form-row-2">
+            <label class="field">
+              <span>已看集数</span>
+              <input type="number" id="field-current-ep" min="0" max="9999" inputmode="numeric" value="0">
+            </label>
+            <label class="field">
+              <span>总集数（0 表示未知）</span>
+              <input type="number" id="field-total-ep" min="0" max="9999" inputmode="numeric" value="0">
+            </label>
+          </div>
+
+          <div class="form-row-2">
+            <label class="field">
+              <span>首播年份</span>
+              <input type="text" id="field-year" placeholder="例如：2023" inputmode="numeric" maxlength="10">
+            </label>
+            <label class="field">
+              <span>国家 / 地区</span>
+              <input type="text" id="field-region" placeholder="例如：中国大陆 / 日本 / 美国">
+            </label>
+          </div>
+
+          <label class="field">
+            <span>标签（用空格或逗号分隔）</span>
+            <input type="text" id="field-tags" placeholder="例如：悬疑 科幻 治愈">
+          </label>
+
+          <label class="field">
+            <span>情节介绍</span>
+            <textarea id="field-summary" rows="4" placeholder="记录这部剧的故事梗概与看点…"></textarea>
+          </label>
+
+          <label class="field">
+            <span>个人短评 / 观后感</span>
+            <textarea id="field-notes" rows="3" placeholder="写下你的评价、喜欢的角色或看到哪里的感想…"></textarea>
+          </label>
+        </form>
+      </div>
+
+      <div class="sheet-footer">
+        <button type="button" id="btn-editor-delete" class="btn danger-ghost hidden">删除</button>
+        <button type="button" id="btn-editor-cancel" class="btn ghost">取消</button>
+        <button type="submit" form="show-form" id="btn-editor-save" class="btn primary">保存记录</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Confirm Dialog -->
+  <div id="confirm-modal" class="modal-backdrop hidden" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title">
+    <div class="confirm-dialog">
+      <h3 id="confirm-title">确认操作</h3>
+      <p id="confirm-message"></p>
+      <div class="confirm-actions">
+        <button type="button" id="btn-confirm-cancel" class="btn ghost">取消</button>
+        <button type="button" id="btn-confirm-ok" class="btn danger">确认删除</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
