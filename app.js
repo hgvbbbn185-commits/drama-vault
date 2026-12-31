@@ -13,14 +13,18 @@ import {
   saveDataset,
   saveGitHubConfig,
   savePrefs,
-} from './storage.js';
+} from './storage.js?v=202606';
 import {
   isGitHubConfigured,
   mergeDatasets,
   syncWithGitHub,
   verifyRepository,
 } from './sync.js';
-import { enrichSearchResult, searchShowsOnline } from './search.js?v=202605';
+import {
+  enrichSearchResult,
+  resolveReliablePoster,
+  searchShowsOnline,
+} from './search.js?v=202606';
 import {
   exportMovieTicketPng,
   exportSpectrumWallPng,
@@ -135,22 +139,56 @@ function posterImgHtml(item, extraClass = 'poster-img') {
   ];
   const fallback = `<div class="poster-fallback" style="background:linear-gradient(155deg,${esc(c1)},${esc(c2)})"><div class="poster-fallback-big">${esc((item.title || '?').slice(0, 1))}</div></div>`;
   if (isSafeImg(item.poster)) {
-    return `<img class="${extraClass}" src="${esc(item.poster)}" alt="${esc(item.title)}" loading="lazy" referrerpolicy="no-referrer" data-fb-title="${esc(item.title)}" data-fb-c1="${esc(c1)}" data-fb-c2="${esc(c2)}">`;
+    return `<img class="${extraClass}" src="${esc(item.poster)}" alt="${esc(item.title)}" loading="lazy" referrerpolicy="no-referrer" data-poster-src="${esc(item.poster)}" data-item-id="${esc(item.id || '')}" data-fb-title="${esc(item.title)}" data-fb-c1="${esc(c1)}" data-fb-c2="${esc(c2)}">`;
   }
   return fallback;
 }
 
 function attachImgFallbacks(rootEl) {
   rootEl.querySelectorAll('img[data-fb-title]').forEach((img) => {
-    const swap = () => {
+    const swapToPlaceholder = () => {
       const div = document.createElement('div');
       div.className = 'poster-fallback';
       div.style.background = `linear-gradient(155deg,${img.dataset.fbC1 || '#2b3a55'},${img.dataset.fbC2 || '#748cab'})`;
       div.innerHTML = `<div class="poster-fallback-big">${esc((img.dataset.fbTitle || '?').slice(0, 1))}</div>`;
       img.replaceWith(div);
     };
-    if (img.complete && img.naturalWidth === 0) swap();
-    else img.addEventListener('error', swap, { once: true });
+
+    const tryHealOrSwap = async () => {
+      const origSrc = img.dataset.posterSrc || img.getAttribute('src') || '';
+      if (!img.dataset.healed && isSafeImg(origSrc) && !origSrc.startsWith('data:')) {
+        img.dataset.healed = '1';
+        try {
+          const res = await resolveReliablePoster([origSrc]);
+          if (res.ok && res.poster && res.poster !== origSrc) {
+            img.src = res.poster;
+            // Cache natively downloaded poster into IndexedDB so it loads offline forever
+            const itemId = img.dataset.itemId;
+            if (itemId && res.cached) {
+              const target = state.dataset.items.find((x) => x.id === itemId);
+              if (target && target.poster !== res.poster) {
+                target.poster = res.poster;
+                if (res.colors) {
+                  target.posterColor = res.colors[0];
+                  target.posterAccent = res.colors[1];
+                }
+                saveDataset(state.dataset).catch(() => {});
+              }
+            }
+            return;
+          }
+        } catch {
+          // fall through to placeholder
+        }
+      }
+      swapToPlaceholder();
+    };
+
+    if (img.complete && img.naturalWidth === 0) {
+      tryHealOrSwap();
+    } else {
+      img.addEventListener('error', tryHealOrSwap, { once: true });
+    }
   });
 }
 
@@ -387,7 +425,7 @@ function getFilteredLibraryItems() {
   const q = state.searchQuery.trim().toLowerCase();
   if (q) {
     list = list.filter((x) =>
-      [x.title, x.originalTitle, x.summary, x.notes, x.cinema, x.hall, x.region, x.year, ...(x.tags || [])]
+      [x.title, x.originalTitle, x.notes, x.cinema, x.hall, x.region, x.year, ...(x.tags || [])]
         .join(' ')
         .toLowerCase()
         .includes(q)
@@ -540,7 +578,7 @@ function renderLibrary() {
                 ${item.rating > 0 ? `<span class="list-rate">★ ${fmtStar(item.rating)}</span>` : ''}
               </div>
               <div class="list-sub">${esc(meta)}</div>
-              <p class="list-plot">${esc(item.summary || item.notes || '暂无情节介绍')}</p>
+              ${item.notes ? `<p class="list-plot">${esc(item.notes)}</p>` : item.tags?.length ? `<p class="list-plot">${esc(item.tags.map((t) => `#${t}`).join(' '))}</p>` : ''}
             </div>
           </article>
         `;
@@ -685,7 +723,7 @@ function renderTickets() {
   let movies = state.dataset.items.filter((x) => x.category === 'movie');
   if (q) {
     movies = movies.filter((x) =>
-      [x.title, x.originalTitle, x.cinema, x.hall, x.year, x.summary].join(' ').toLowerCase().includes(q)
+      [x.title, x.originalTitle, x.cinema, x.hall, x.year, x.notes].join(' ').toLowerCase().includes(q)
     );
   }
 
@@ -1080,8 +1118,6 @@ function renderDetailModal(item) {
     gWrap.classList.add('hidden');
   }
 
-  $('detail-summary').textContent = item.summary || '暂无情节介绍，点击下方「编辑信息」可补充或联网自动获取。';
-
   if (item.notes) {
     $('detail-notes').textContent = item.notes;
     $('detail-notes-wrap').classList.remove('hidden');
@@ -1114,6 +1150,19 @@ function syncEditorCategoryUI(cat) {
   }
 }
 
+let posterVerifySeq = 0;
+
+function setPosterStatus(text = '', kind = '') {
+  const el = $('poster-load-status');
+  if (!text) {
+    el.textContent = '';
+    el.className = 'poster-status-hint hidden';
+    return;
+  }
+  el.textContent = text;
+  el.className = `poster-status-hint ${kind}`;
+}
+
 function updateEditorPosterPreview(url) {
   const box = $('editor-poster-preview');
   if (isSafeImg(url)) {
@@ -1122,11 +1171,44 @@ function updateEditorPosterPreview(url) {
       'error',
       () => {
         box.innerHTML = `<span>图片无法加载</span>`;
+        setPosterStatus('⚠️ 图片无法直接加载，正在尝试修复或请换图', 'warn');
       },
       { once: true }
     );
   } else {
     box.innerHTML = `<span>海报预览</span>`;
+    setPosterStatus('');
+  }
+}
+
+async function resolveAndCacheEditorPoster(candidates) {
+  const seq = ++posterVerifySeq;
+  const list = (Array.isArray(candidates) ? candidates : [candidates]).filter(Boolean);
+  if (list.length === 0) {
+    updateEditorPosterPreview('');
+    return;
+  }
+  $('f-poster').value = list[0];
+  updateEditorPosterPreview(list[0]);
+  setPosterStatus('⏳ 正在加载并缓存高清海报…');
+  const res = await resolveReliablePoster(list);
+  if (seq !== posterVerifySeq) return; // superseded by newer selection
+
+  if (res.ok && res.poster) {
+    $('f-poster').value = res.poster;
+    if (res.colors) {
+      $('f-color').value = res.colors[0];
+      $('f-accent').value = res.colors[1];
+    }
+    updateEditorPosterPreview(res.poster);
+    setPosterStatus(
+      res.cached ? '✓ 海报已缓存至本机（离线也能稳定显示）' : '✓ 海报验证可正常加载',
+      'ok'
+    );
+  } else {
+    $('f-poster').value = list[0];
+    updateEditorPosterPreview(list[0]);
+    setPosterStatus('⚠️ 该海报源当前无法访问，建议换一条结果或点「相册选图」', 'warn');
   }
 }
 
@@ -1183,11 +1265,15 @@ function openEditorModal(item = null, presetCategory = null) {
   $('f-rewatch').value = String(item ? item.rewatchCount || 1 : 1);
   $('f-region').value = item ? item.region || '' : '';
   $('f-tags').value = item && item.tags ? item.tags.join(' ') : '';
-  $('f-summary').value = item ? item.summary || '' : '';
   $('f-notes').value = item ? item.notes || '' : '';
 
   syncEditorCategoryUI(cat);
+  posterVerifySeq++;
   updateEditorPosterPreview(item ? item.poster : '');
+  setPosterStatus(
+    item?.poster?.startsWith('data:image/') ? '✓ 海报已缓存在本机' : '',
+    item?.poster?.startsWith('data:image/') ? 'ok' : ''
+  );
   updateEditorRatingUI(item ? item.rating : 0);
 
   $('editor-modal').classList.remove('hidden');
@@ -1231,7 +1317,6 @@ async function handleSaveWork(e) {
     poster: $('f-poster').value.trim(),
     posterColor: $('f-color').value || existing?.posterColor,
     posterAccent: $('f-accent').value || existing?.posterAccent,
-    summary: $('f-summary').value,
     notes: $('f-notes').value,
     year: $('f-year').value,
     region: $('f-region').value,
@@ -1337,21 +1422,26 @@ async function handleOnlineSearch() {
         : '当前设备处于离线状态，联网后再搜索，或直接手动填写。';
       return;
     }
-    statusEl.textContent = `找到 ${res.length} 条结果，点击自动填充：`;
+    statusEl.textContent = `找到 ${res.length} 条结果，点击自动填充海报与信息：`;
     listEl.innerHTML = res
       .map(
         (r, i) => `
         <button type="button" class="online-row" data-online-i="${i}">
-          ${isSafeImg(r.poster) ? `<img class="online-thumb" src="${esc(r.poster)}" alt="" referrerpolicy="no-referrer">` : `<div class="online-thumb"></div>`}
+          ${
+            isSafeImg(r.poster)
+              ? `<img class="online-thumb" src="${esc(r.poster)}" alt="" referrerpolicy="no-referrer" data-poster-src="${esc(r.poster)}" data-fb-title="${esc(r.title)}" data-fb-c1="#2b3a55" data-fb-c2="#748cab">`
+              : `<div class="online-thumb"></div>`
+          }
           <div class="online-meta">
             <div class="online-title">${esc(r.title)}</div>
+            ${r.originalTitle ? `<div class="online-sub">${esc(r.originalTitle)}</div>` : ''}
             <div class="online-sub">${CAT_LABELS[r.category]} ${r.year ? `· ${esc(r.year)}` : ''} · ${esc(r.sourceLabel || '在线库')}</div>
-            <div class="online-plot">${esc(r.summary || '点击自动拉取完整情节介绍')}</div>
           </div>
         </button>
       `
       )
       .join('');
+    attachImgFallbacks(listEl);
     listEl.classList.remove('hidden');
   } catch (err) {
     statusEl.textContent = `联网检索失败（${err.message || '网络不可用'}），仍可手动填写。`;
@@ -1363,18 +1453,15 @@ async function handleOnlineSearch() {
 async function applyOnlineCandidate(idx) {
   const c = state.onlineResults[idx];
   if (!c) return;
-  $('online-search-status').textContent = `正在获取《${c.title}》的完整简介…`;
+  $('online-search-status').textContent = `正在获取《${c.title}》的高清海报与信息…`;
   const full = await enrichSearchResult(c, state.prefs.tmdbKey);
   $('f-source-id').value = full.sourceId || '';
   $('f-title').value = full.title || '';
   $('f-orig-title').value = full.originalTitle || '';
-  $('f-poster').value = full.poster || '';
   $('f-year').value = full.year || '';
   $('f-region').value = full.region || '';
   if (full.tags?.length) $('f-tags').value = full.tags.join(' ');
-  if (full.summary) $('f-summary').value = full.summary;
 
-  // Keep user's selected movie vs series intent unless clearly distinct
   const targetCat = $('f-category').value === 'movie' ? 'movie' : full.category;
   syncEditorCategoryUI(targetCat);
   if (targetCat === 'movie') {
@@ -1384,9 +1471,10 @@ async function applyOnlineCandidate(idx) {
     if (full.runtime) $('f-runtime-series').value = String(full.runtime);
   }
 
-  updateEditorPosterPreview(full.poster || '');
   $('online-search-results').classList.add('hidden');
-  $('online-search-status').textContent = `已自动填入《${full.title}》，可继续补全影院/评分后保存。`;
+  const candidates = full.posterCandidates?.length ? full.posterCandidates : full.poster ? [full.poster] : [];
+  await resolveAndCacheEditorPoster(candidates);
+  $('online-search-status').textContent = `已自动填入《${full.title}》，可直接打分保存。`;
   showToast(`已填充《${full.title}》`);
 }
 
@@ -1789,10 +1877,20 @@ function bindEvents() {
   });
   $('work-form').addEventListener('submit', handleSaveWork);
 
-  $('f-poster').addEventListener('input', (e) => updateEditorPosterPreview(e.target.value));
+  let posterInputTimer = null;
+  $('f-poster').addEventListener('input', (e) => {
+    const val = e.target.value.trim();
+    updateEditorPosterPreview(val);
+    clearTimeout(posterInputTimer);
+    if (isSafeImg(val) && !val.startsWith('data:')) {
+      posterInputTimer = setTimeout(() => resolveAndCacheEditorPoster([val]), 700);
+    }
+  });
   $('btn-clear-poster').addEventListener('click', () => {
+    posterVerifySeq++;
     $('f-poster').value = '';
     updateEditorPosterPreview('');
+    setPosterStatus('');
   });
   $('btn-upload-poster').addEventListener('click', () => $('poster-file-input').click());
   $('poster-file-input').addEventListener('change', async (e) => {
@@ -1800,13 +1898,15 @@ function bindEvents() {
     e.target.value = '';
     if (!file) return;
     try {
-      const { dataUrl, colors } = await compressImageFile(file, 440, 660, 0.78);
+      const { dataUrl, colors } = await compressImageFile(file, 440, 660, 0.8);
+      posterVerifySeq++;
       $('f-poster').value = dataUrl;
       if (colors) {
         $('f-color').value = colors[0];
         $('f-accent').value = colors[1];
       }
       updateEditorPosterPreview(dataUrl);
+      setPosterStatus('✓ 本地海报已压缩载入（离线稳定显示）', 'ok');
       showToast('已载入海报并自动提取光谱配色');
     } catch (err) {
       showToast(err.message || '图片处理失败');

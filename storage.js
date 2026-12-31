@@ -9,7 +9,6 @@ const LS_FALLBACK_KEY = 'drama_vault_dataset_fallback';
 const LS_GH_CONFIG_KEY = 'drama_vault_gh_config';
 const LS_PREFS_KEY = 'drama_vault_prefs';
 
-// Curated cinema color pairs for Color Spectrum Wall fallback when remote poster lacks CORS
 const SPECTRUM_PALETTE = [
   ['#2b3a55', '#ce7777'],
   ['#1d2d44', '#748cab'],
@@ -96,7 +95,7 @@ export async function loadDataset() {
       }
     }
   } catch {
-    // ignore corrupt fallback
+    // ignore
   }
 
   return createEmptyDataset();
@@ -117,7 +116,7 @@ export async function saveDataset(dataset) {
     try {
       localStorage.setItem(LS_FALLBACK_KEY, JSON.stringify(normalized));
     } catch {
-      throw new Error('本地存储空间不足，请先导出备份或精简本地上传的大图。');
+      throw new Error('本地存储空间不足，请先导出备份或精简本地大图。');
     }
   }
   return normalized;
@@ -136,7 +135,6 @@ export function normalizeItem(raw = {}) {
     status = 'watched';
   }
 
-  // Convert legacy 10-point scale (> 5) gracefully into 5-star scale (0.5 - 5.0)
   let rating = Number(raw.rating);
   if (!Number.isFinite(rating) || rating < 0) rating = 0;
   if (rating > 5) rating = rating / 2;
@@ -202,7 +200,7 @@ export function normalizeItem(raw = {}) {
 
   const ticketCode =
     String(raw.ticketCode || '').trim() ||
-    `MV-${String(hashString(id) % 9000 + 1000)}`;
+    `MV-${String((hashString(id) % 9000) + 1000)}`;
 
   return {
     id,
@@ -214,7 +212,6 @@ export function normalizeItem(raw = {}) {
     poster: String(raw.poster || '').trim(),
     posterColor,
     posterAccent,
-    summary: String(raw.summary || '').trim(),
     notes: String(raw.notes || '').trim(),
     year: String(raw.year || '').trim().slice(0, 10),
     region: String(raw.region || '').trim().slice(0, 30),
@@ -376,9 +373,6 @@ function rgbToHex(r, g, b) {
   );
 }
 
-/**
- * Extract primary + accent hex colors from an image element (data URL or CORS-enabled image).
- */
 export function extractDominantColorsFromImage(img) {
   try {
     const canvas = document.createElement('canvas');
@@ -406,10 +400,44 @@ export function extractDominantColorsFromImage(img) {
 }
 
 /**
- * Compress an uploaded image file from mobile gallery into a lightweight JPEG Data URL
- * and extract its dominant spectrum colors at the same time.
+ * Compress any image Data URL (from gallery upload or CapacitorHttp native download)
+ * into a crisp lightweight JPEG Data URL (~25-40KB) + extract real dominant spectrum colors.
  */
-export function compressImageFile(file, maxWidth = 480, maxHeight = 720, quality = 0.78) {
+export function compressDataUrlImage(rawDataUrl, maxWidth = 420, maxHeight = 630, quality = 0.8) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onerror = () => reject(new Error('无法解析该图片格式'));
+    img.onload = () => {
+      if (!img.naturalWidth || !img.naturalHeight) {
+        reject(new Error('图片内容为空'));
+        return;
+      }
+      let { width, height } = img;
+      const scale = Math.min(1, maxWidth / width, maxHeight / height);
+      width = Math.max(1, Math.round(width * scale));
+      height = Math.max(1, Math.round(height * scale));
+
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#141720';
+      ctx.fillRect(0, 0, width, height);
+      ctx.drawImage(img, 0, 0, width, height);
+
+      const colors = extractDominantColorsFromImage(img);
+      try {
+        const dataUrl = canvas.toDataURL('image/jpeg', quality);
+        resolve({ dataUrl, colors });
+      } catch {
+        reject(new Error('图片压缩失败'));
+      }
+    };
+    img.src = rawDataUrl;
+  });
+}
+
+export function compressImageFile(file, maxWidth = 440, maxHeight = 660, quality = 0.8) {
   return new Promise((resolve, reject) => {
     if (!file || !file.type.startsWith('image/')) {
       reject(new Error('请选择有效的图片文件'));
@@ -418,31 +446,9 @@ export function compressImageFile(file, maxWidth = 480, maxHeight = 720, quality
     const reader = new FileReader();
     reader.onerror = () => reject(new Error('读取图片失败'));
     reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error('无法解析该图片格式'));
-      img.onload = () => {
-        let { width, height } = img;
-        const scale = Math.min(1, maxWidth / width, maxHeight / height);
-        width = Math.max(1, Math.round(width * scale));
-        height = Math.max(1, Math.round(height * scale));
-
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        ctx.fillStyle = '#141720';
-        ctx.fillRect(0, 0, width, height);
-        ctx.drawImage(img, 0, 0, width, height);
-
-        const colors = extractDominantColorsFromImage(img);
-        try {
-          const dataUrl = canvas.toDataURL('image/jpeg', quality);
-          resolve({ dataUrl, colors });
-        } catch {
-          reject(new Error('图片压缩失败'));
-        }
-      };
-      img.src = reader.result;
+      compressDataUrlImage(reader.result, maxWidth, maxHeight, quality)
+        .then(resolve)
+        .catch(reject);
     };
     reader.readAsDataURL(file);
   });
@@ -461,8 +467,6 @@ export function getSampleItems() {
       poster: 'https://lain.bgm.tv/pic/cover/l/9d/fc/311_GAg3x.jpg',
       posterColor: '#264653',
       posterAccent: '#e76f51',
-      summary:
-        '10岁少女千寻随父母误入神灵异世界，父母因贪吃变成猪，千寻在白龙的帮助下进入汤屋打工，在成长与勇气中找回名字与回家的路。',
       notes: '大银幕重映看哭了，久石让的配乐永远封神。',
       year: '2001',
       region: '日本',
@@ -490,8 +494,6 @@ export function getSampleItems() {
       poster: 'https://lain.bgm.tv/pic/cover/l/20/15/160209_2UzU8.jpg',
       posterColor: '#1d3557',
       posterAccent: '#e63946',
-      summary:
-        '住在乡村小镇的少女三叶与东京少年立花泷在梦中奇妙地互换身体，彼此在日常中留下痕迹，却在彗星降临之际发现两人之间横亘着跨越时空的秘密。',
       notes: '黄昏之时的画面配色太绝了。',
       year: '2016',
       region: '日本',
@@ -519,8 +521,6 @@ export function getSampleItems() {
       poster: 'https://lain.bgm.tv/pic/cover/l/13/c5/400602_ZI8Y9.jpg',
       posterColor: '#3a5a40',
       posterAccent: '#a3b18a',
-      summary:
-        '打倒魔王的勇者一行人凯旋归来，精灵魔法使芙莉莲与伙伴立下五十年后再赏流星雨的约定。半世纪后昔日战友逝去，芙莉莲由此踏上重新认识人类与回忆过往的旅程。',
       notes: '配乐和留白太温柔了，每一集都值得反复品。',
       year: '2023',
       region: '日本',
@@ -545,8 +545,6 @@ export function getSampleItems() {
       poster: 'https://lain.bgm.tv/pic/cover/l/a3/57/410935_c58LD.jpg',
       posterColor: '#6b1d1d',
       posterAccent: '#d64545',
-      summary:
-        '2007年，地球基础科学出现异常扰动，纳米科学家汪淼与刑警史强联手调查科学家接连自杀之谜，逐步揭开“科学边界”以及四光年外三体文明的惊人真相。',
       notes: '古筝行动和三体游戏段落拍得非常扎实！',
       year: '2023',
       region: '中国大陆',
@@ -570,8 +568,6 @@ export function getSampleItems() {
       poster: 'https://lain.bgm.tv/pic/cover/l/fd/60/25961_WDKz6.jpg',
       posterColor: '#8f6b24',
       posterAccent: '#e9c46a',
-      summary:
-        '围绕家猫汤姆与机灵小老鼠杰瑞之间永无止境的追逐与斗智展开，几乎无需对白，仅靠生动动作与古典交响配乐，缔造了一代又一代人的经典欢笑回忆。',
       notes: '童年天花板，百看不厌。',
       year: '1965',
       region: '美国',

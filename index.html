@@ -13,7 +13,7 @@
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
   <link rel="apple-touch-icon" href="./icons/icon-192.png">
-  <link rel="stylesheet" href="./styles.css?v=202605">
+  <link rel="stylesheet" href="./styles.css?v=202606">
 </head>
 <body data-tab-bg="library">
   <!-- Dreamy Ambient Liquid-Glass Mesh Backdrop -->
@@ -48,7 +48,7 @@
       <!-- Collapsible Search Bar -->
       <div id="global-search-bar" class="glass-search-bar hidden">
         <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7.5"/><line x1="20" y1="20" x2="16.4" y2="16.4"/></svg>
-        <input type="search" id="global-search-input" placeholder="搜索片名、剧名、简介、影院、流派或短评…" autocomplete="off">
+        <input type="search" id="global-search-input" placeholder="搜索片名、剧名、影院、流派或短评…" autocomplete="off">
         <button type="button" id="btn-clear-global-search" class="clear-x hidden" aria-label="清空">×</button>
       </div>
 
@@ -449,12 +449,6 @@
           <!-- Genre Tags -->
           <div id="detail-genres" class="tag-cloud hidden"></div>
 
-          <!-- Plot Summary -->
-          <div class="text-section">
-            <h4>情节介绍</h4>
-            <p id="detail-summary" class="body-para"></p>
-          </div>
-
           <!-- Personal Notes -->
           <div class="text-section hidden" id="detail-notes-wrap">
             <h4>个人短评</h4>
@@ -489,7 +483,7 @@
 
         <!-- Online Auto-Fill Search -->
         <div class="glass-inset-card">
-          <div class="autofill-label">🔍 联网搜片自动填海报与情节介绍</div>
+          <div class="autofill-label">🔍 联网搜片自动填海报与基本信息</div>
           <div class="inline-input-btn">
             <input type="search" id="online-search-input" placeholder="输入电影/电视剧/动漫名称…" autocomplete="off">
             <button type="button" id="btn-online-search" class="btn-glass-primary compact">搜索</button>
@@ -513,8 +507,9 @@
             <div class="poster-pick-right">
               <label class="field">
                 <span>海报封面链接</span>
-                <input type="text" inputmode="url" id="f-poster" placeholder="搜索自动填，或粘贴图片 URL">
+                <input type="text" inputmode="url" id="f-poster" placeholder="搜索自动缓存，或粘贴图片 URL">
               </label>
+              <div id="poster-load-status" class="poster-status-hint hidden"></div>
               <div class="btn-row">
                 <button type="button" id="btn-upload-poster" class="btn-glass-soft compact">📷 相册选图</button>
                 <button type="button" id="btn-clear-poster" class="btn-glass-soft compact">清空</button>
@@ -658,11 +653,6 @@
           </div>
 
           <label class="field">
-            <span>情节介绍</span>
-            <textarea id="f-summary" rows="4" placeholder="记录这部作品的故事梗概…"></textarea>
-          </label>
-
-          <label class="field">
             <span>个人短评 / 观后感</span>
             <textarea id="f-notes" rows="3" placeholder="写下你的感受、喜欢的台词或片段…"></textarea>
           </label>
@@ -786,6 +776,6 @@
   <!-- Toast -->
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script type="module" src="./app.js?v=202605"></script>
+  <script type="module" src="./app.js?v=202606"></script>
 </body>
 </html>

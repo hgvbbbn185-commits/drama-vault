@@ -2006,7 +2006,10 @@ input[type="range"] {
   flex-shrink: 0;
 }
 .poster-preview img { width: 100%; height: 100%; object-fit: cover; }
-.poster-pick-right { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: space-between; gap: 8px; }
+.poster-pick-right { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: space-between; gap: 6px; }
+.poster-status-hint { font-size: 11.5px; color: var(--text-2); line-height: 1.35; }
+.poster-status-hint.ok { color: #86efac; }
+.poster-status-hint.warn { color: #fda4af; }
 
 .quick-pills { display: flex; flex-wrap: wrap; gap: 6px; }
 
