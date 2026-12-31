@@ -21,7 +21,9 @@ import {
   searchShowsOnline,
 } from './search.js';
 import {
+  buildSpectrumModel,
   exportMovieTicketPng,
+  exportNativeOrWebFile,
   exportSpectrumWallPng,
   generateBarcodeSvg,
 } from './canvas.js';
@@ -55,6 +57,8 @@ const state = {
   ticketSub: 'wallet',
   statsSub: 'overview',
   statsScope: 'ALL',
+  spectrumMode: 'flow',
+  spectrumSelectedId: null,
 
   searchOpen: false,
   searchQuery: '',
@@ -753,16 +757,95 @@ function renderStats() {
   $('stats-hero-sub').innerHTML = `累计共看 <strong>${scoped.length}</strong> 部作品，累计 <strong>${hours}</strong> 小时`;
 
   const wall = $('spectrum-wall');
+  $('spectrum-mode-pills')
+    ?.querySelectorAll('[data-spec-mode]')
+    .forEach((b) => b.classList.toggle('active', b.dataset.specMode === state.spectrumMode));
+
   if (scoped.length === 0) {
-    wall.innerHTML = `<div class="spectrum-empty">收藏作品后将自动生成你的专属海报色彩光谱墙</div>`;
+    wall.innerHTML = `<div class="spectrum-empty">收藏作品后将自动生成你的专属电影光影光谱</div>`;
   } else {
-    const mainStripes = scoped
-      .map((x) => `<div class="spectrum-stripe" style="background:${esc(x.posterColor || fallbackColorsForTitle(x.title)[0])}" title="${esc(x.title)}"></div>`)
-      .join('');
-    const accentStripes = scoped
-      .map((x) => `<div class="spectrum-stripe" style="background:${esc(x.posterAccent || fallbackColorsForTitle(x.title)[1])}"></div>`)
-      .join('');
-    wall.innerHTML = `<div class="spectrum-main-row">${mainStripes}</div><div class="spectrum-accent-row">${accentStripes}</div>`;
+    const model = buildSpectrumModel(scoped);
+    let stageHtml = '';
+
+    if (state.spectrumMode === 'palette') {
+      const tiles = model.clusters
+        .slice(0, 6)
+        .map(
+          (c) => `
+          <button type="button" class="mood-tile" data-spec-work="${esc(c.repId)}" style="background:linear-gradient(145deg,${esc(c.hi)},${esc(c.hex)} 58%,${esc(c.lo)})">
+            <div class="mood-tile-top">
+              <span class="mood-name">${esc(c.name)}</span>
+              <span class="mood-pct">${c.pct}%</span>
+            </div>
+            <div class="mood-tile-sub">代表：${esc(c.repTitle)} · ${c.count} 部</div>
+          </button>
+        `
+        )
+        .join('');
+      stageHtml = `<div class="spectrum-mood-grid">${tiles}</div>`;
+    } else if (state.spectrumMode === 'barcode') {
+      const cols = model.pillars
+        .map((e) => {
+          const sel = state.spectrumSelectedId === e.item.id ? ' selected' : '';
+          return `<button type="button" class="spectrum-pillar${sel}" data-spec-pick="${esc(e.item.id)}" style="background:linear-gradient(to bottom,${esc(e.primary.hi)},${esc(e.primary.hex)} 54%,${esc(e.primary.lo)} 85%,${esc(e.accent.hex)})" aria-label="${esc(e.item.title)}"></button>`;
+        })
+        .join('');
+      stageHtml = `<div class="spectrum-stage"><div class="spectrum-barcode-stage">${cols}</div></div>`;
+    } else {
+      const stops = model.pillars
+        .map((e, i) => {
+          const pct = model.pillars.length === 1 ? 50 : Math.round((i / (model.pillars.length - 1)) * 100);
+          return `${e.primary.hex} ${pct}%`;
+        })
+        .join(', ');
+      const slices = model.pillars
+        .map((e) => {
+          const sel = state.spectrumSelectedId === e.item.id ? ' selected' : '';
+          return `<button type="button" class="spectrum-hit-slice${sel}" data-spec-pick="${esc(e.item.id)}" aria-label="${esc(e.item.title)}"></button>`;
+        })
+        .join('');
+      stageHtml = `
+        <div class="spectrum-stage">
+          <div class="spectrum-flow-stage">
+            <div class="spectrum-flow-bg" style="background:linear-gradient(90deg,${stops})"></div>
+            <div class="spectrum-flow-sheen"></div>
+            <div class="spectrum-flow-hits">${slices}</div>
+          </div>
+        </div>
+      `;
+    }
+
+    const swatchesHtml =
+      state.spectrumMode !== 'palette' && model.clusters.length > 0
+        ? `<div class="spectrum-swatches">${model.clusters
+            .slice(0, 5)
+            .map(
+              (c) => `
+              <button type="button" class="swatch-chip" data-spec-work="${esc(c.repId)}">
+                <span class="swatch-dot" style="background:${esc(c.hex)}"></span>
+                <span>${esc(c.name)} ${c.pct}%</span>
+              </button>
+            `
+            )
+            .join('')}</div>`
+        : '';
+
+    const picked = state.spectrumSelectedId
+      ? scoped.find((x) => x.id === state.spectrumSelectedId)
+      : null;
+    const focusHtml = picked
+      ? `
+        <div class="spectrum-focus-pill">
+          <div class="spectrum-focus-left">
+            <span class="swatch-dot" style="background:${esc(picked.posterColor || '#ffd166')}"></span>
+            <span class="spectrum-focus-title">《${esc(picked.title)}》${picked.rating > 0 ? ` · ★ ${fmtStar(picked.rating)}` : ''}</span>
+          </div>
+          <button type="button" class="text-link" data-spec-work="${esc(picked.id)}">查看详情 ›</button>
+        </div>
+      `
+      : '';
+
+    wall.innerHTML = `${stageHtml}${focusHtml}${swatchesHtml}`;
   }
 
   const allNonWish = state.dataset.items.filter((x) => x.status !== 'wish');
@@ -1285,9 +1368,16 @@ async function handleOnlineSearch() {
     const res = await searchShowsOnline(kw, { categoryHint: $('f-category').value });
     state.onlineResults = res;
     if (res.length === 0) {
-      statusEl.textContent = navigator.onLine
-        ? '未搜到匹配项，可缩短关键词重试，或直接手动填写。'
-        : '当前设备处于离线状态，联网后再搜索，或直接手动填写。';
+      const meta = res._meta || {};
+      if (!navigator.onLine) {
+        statusEl.textContent = '当前设备处于离线状态，联网后再搜索，或直接手动填写。';
+      } else if (meta.rateLimited && meta.rateLimited.length > 0) {
+        statusEl.textContent = `⚠️ 连续搜片触发接口临时限流（${meta.rateLimited.join('/')}），切换 Wi-Fi / 5G 流量换个网络，或稍等 10 分钟后再试。`;
+      } else if (meta.timedOut && meta.timedOut.length >= 2) {
+        statusEl.textContent = '⚠️ 当前网络访问影视库较慢或超时，可切换网络重试或直接手动填写。';
+      } else {
+        statusEl.textContent = '未搜到匹配项，可缩短关键词重试，或直接手动填写。';
+      }
       return;
     }
     statusEl.textContent = `找到 ${res.length} 条结果，点击自动填充海报与信息：`;
@@ -1410,15 +1500,22 @@ function renderCompanionsManageModal() {
           .join('');
 }
 
-function exportJsonBackup() {
-  const blob = new Blob([JSON.stringify(state.dataset, null, 2)], { type: 'application/json;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `drama-vault-backup-${new Date().toISOString().slice(0, 10)}.json`;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-  showToast(`已导出 ${state.dataset.items.length} 部作品备份`);
+async function exportJsonBackup() {
+  showToast('正在打包本地备份文件…');
+  const filename = `drama-vault-backup-${new Date().toISOString().slice(0, 10)}.json`;
+  const textData = JSON.stringify(state.dataset, null, 2);
+  const res = await exportNativeOrWebFile({
+    filename,
+    textData,
+    mimeType: 'application/json;charset=utf-8',
+    title: `剧影匣备份（${state.dataset.items.length} 部）`,
+  });
+  if (res.ok) {
+    if (res.mode === 'native-share') showToast(`已生成备份（${state.dataset.items.length} 部），请选择保存或发送`);
+    else if (res.mode === 'web-download') showToast(`已导出 ${state.dataset.items.length} 部作品到下载目录`);
+  } else {
+    showToast(`导出失败：${res.error || '请重试'}`);
+  }
 }
 
 function openPhysicalModal() {
@@ -1613,14 +1710,37 @@ function bindEvents() {
     renderStats();
   });
 
-  $('btn-export-spectrum').addEventListener('click', () => {
+  $('spectrum-mode-pills')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-spec-mode]');
+    if (!btn) return;
+    state.spectrumMode = btn.dataset.specMode;
+    state.spectrumSelectedId = null;
+    renderStats();
+  });
+
+  $('spectrum-wall').addEventListener('click', (e) => {
+    const workBtn = e.target.closest('[data-spec-work]');
+    if (workBtn) {
+      openDetailModal(workBtn.dataset.specWork);
+      return;
+    }
+    const pickBtn = e.target.closest('[data-spec-pick]');
+    if (pickBtn) {
+      state.spectrumSelectedId = pickBtn.dataset.specPick;
+      renderStats();
+    }
+  });
+
+  $('btn-export-spectrum').addEventListener('click', async () => {
     const items = getScopedStatsItems();
     if (items.length === 0) {
       showToast('先收藏几部作品再导出色彩光谱墙');
       return;
     }
-    const ok = exportSpectrumWallPng(items, state.statsScope);
-    showToast(ok ? '已导出色彩光谱墙图片' : '导出失败');
+    showToast('正在生成高清光谱艺术图…');
+    const res = await exportSpectrumWallPng(items, state.statsScope, state.spectrumMode);
+    if (res.ok && res.mode !== 'cancelled') showToast('已生成色彩光谱墙图片');
+    else if (!res.ok) showToast('导出失败');
   });
 
   const openCompanions = () => {
@@ -1658,8 +1778,9 @@ function bindEvents() {
     const item = state.dataset.items.find((x) => x.id === state.selectedWorkId);
     if (!item) return;
     showToast('正在生成高清票根图片…');
-    const ok = await exportMovieTicketPng(item);
-    showToast(ok ? '已保存票根图片' : '保存失败');
+    const res = await exportMovieTicketPng(item);
+    if (res.ok && res.mode !== 'cancelled') showToast('已生成票根图片');
+    else if (!res.ok) showToast('保存失败');
   });
 
   $('detail-status-seg').addEventListener('click', async (e) => {

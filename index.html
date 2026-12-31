@@ -13,7 +13,7 @@
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
   <link rel="apple-touch-icon" href="./icons/icon-192.png">
-  <link rel="stylesheet" href="./styles.css?v=202606">
+  <link rel="stylesheet" href="./styles.css?v=300">
 </head>
 <body data-tab-bg="library">
   <!-- Dreamy Ambient Liquid-Glass Mesh Backdrop -->
@@ -185,10 +185,17 @@
             <p class="stats-hero-sub" id="stats-hero-sub">累计共看 <strong>0</strong> 部作品，累计 <strong>0</strong> 小时</p>
           </div>
 
-          <!-- Color Spectrum Wall -->
+          <!-- Artistic 3-Mode Color Spectrum Wall -->
           <div class="spectrum-section">
-            <div class="section-head-row">
-              <h2 class="section-title">色彩光谱墙</h2>
+            <div class="spectrum-controls-row">
+              <div class="section-head-row compact" style="margin:0;gap:10px">
+                <h2 class="section-title">色彩光谱墙</h2>
+                <div class="spectrum-mode-pills" id="spectrum-mode-pills">
+                  <button type="button" class="spec-mode-btn active" data-spec-mode="flow">流光</button>
+                  <button type="button" class="spec-mode-btn" data-spec-mode="barcode">条码</button>
+                  <button type="button" class="spec-mode-btn" data-spec-mode="palette">星云</button>
+                </div>
+              </div>
               <button type="button" id="btn-export-spectrum" class="text-action-btn">导出</button>
             </div>
             <div id="spectrum-wall" class="spectrum-wall" aria-label="作品海报色彩光谱墙"></div>
@@ -776,6 +783,6 @@
   <!-- Toast -->
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script type="module" src="./app.js?v=202606"></script>
+  <script type="module" src="./app.js?v=300"></script>
 </body>
 </html>

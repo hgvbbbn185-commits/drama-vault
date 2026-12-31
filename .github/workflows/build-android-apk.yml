@@ -29,43 +29,29 @@ jobs:
       - name: Install Capacitor dependencies
         run: npm install --no-audit --no-fund
 
-      - name: Helper script to patch Android icons and theme
-        run: |
-          cat << 'EOF' > patch-android.sh
-          set -e
-          RES="android/app/src/main/res"
-          declare -A MAP=(
-            ["mipmap-mdpi"]="icons/android/ic_launcher-48.png"
-            ["mipmap-hdpi"]="icons/android/ic_launcher-72.png"
-            ["mipmap-xhdpi"]="icons/android/ic_launcher-96.png"
-            ["mipmap-xxhdpi"]="icons/android/ic_launcher-144.png"
-            ["mipmap-xxxhdpi"]="icons/android/ic_launcher-192.png"
-          )
-          for dir in "${!MAP[@]}"; do
-            mkdir -p "$RES/$dir"
-            cp "${MAP[$dir]}" "$RES/$dir/ic_launcher.png"
-            cp "${MAP[$dir]}" "$RES/$dir/ic_launcher_round.png"
-            cp "${MAP[$dir]}" "$RES/$dir/ic_launcher_foreground.png"
-          done
-          rm -rf "$RES/mipmap-anydpi-v26"
-          if [ -f "$RES/values/colors.xml" ]; then
-            sed -i 's/#3F51B5/#7d6378/g; s/#303F9F/#685266/g; s/#FF4081/#ffd166/g' "$RES/values/colors.xml"
-          fi
-          EOF
-          chmod +x patch-android.sh
-
-      - name: Build Personal Sync APK (drama-vault-android.apk)
+      - name: Build Signed Personal Sync APK (drama-vault-android.apk)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
         run: |
           npm run prepare:www
           rm -rf android
           npx cap add android
           npx cap sync android
-          ./patch-android.sh
-          (cd android && chmod +x gradlew && ./gradlew assembleDebug --no-daemon)
-          cp android/app/build/outputs/apk/debug/app-debug.apk drama-vault-android.apk
+          node scripts/patch-android.mjs
+          (cd android && chmod +x gradlew && ./gradlew assembleRelease --no-daemon)
+          cp android/app/build/outputs/apk/release/app-release.apk drama-vault-android.apk
+          rm -f android/app/release.keystore
           ls -lh drama-vault-android.apk
 
-      - name: Build Clean Share Edition APK (drama-vault-share.apk)
+      - name: Build Signed Clean Share Edition APK (drama-vault-share.apk)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
         run: |
           node scripts/prepare-www-share.mjs
           cp capacitor.config.json capacitor.config.personal.bak
@@ -73,31 +59,32 @@ jobs:
           rm -rf android
           npx cap add android
           npx cap sync android
-          ./patch-android.sh
-          (cd android && chmod +x gradlew && ./gradlew assembleDebug --no-daemon)
-          cp android/app/build/outputs/apk/debug/app-debug.apk drama-vault-share.apk
+          node scripts/patch-android.mjs
+          (cd android && chmod +x gradlew && ./gradlew assembleRelease --no-daemon)
+          cp android/app/build/outputs/apk/release/app-release.apk drama-vault-share.apk
+          rm -f android/app/release.keystore
           mv capacitor.config.personal.bak capacitor.config.json
           ls -lh drama-vault-share.apk
 
       - name: Upload APK workflow artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: drama-vault-apks
+          name: drama-vault-v3-apks
           path: |
             drama-vault-android.apk
             drama-vault-share.apk
 
-      - name: Publish APKs to GitHub Releases
+      - name: Publish Signed v3.0.0 APKs to GitHub Releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -e
-          TAG="v2.2.1"
+          TAG="v3.0.0"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" \
               --target "${GITHUB_SHA}" \
-              --title "剧影匣 Android APK ($TAG · 含纯净分享版)" \
-              --notes "提供两个安装包：\n- **drama-vault-share.apk（推荐发给朋友）**：纯净本地版，彻底移除所有云端同步/密钥/个人账号相关设置，仅存本机并支持 JSON 备份；\n- **drama-vault-android.apk（自用完整版）**：支持私有仓库多端同步。"
+              --title "剧影匣 Android v3.0.0（固定签名 · 光谱墙升级 · 轻量秒同步）" \
+              --notes "重大升级 v3.0.0（已采用永久固定签名，后续更新均可直接覆盖安装不丢本机数据）：\n- 全新 3 模式艺术色彩光谱墙（流光光谱 / 电影条码 / 主色星云），支持点按查看对应作品与高清艺术长图导出；\n- 轻量增量同步：shows.json 瘦身至 <100KB，海报独立分批增量上传，自动无损迁移旧版大文件；\n- 安卓原生导出与分享：JSON 备份、票根图、光谱墙均真实写入手机并调用系统分享菜单；\n- 搜片防限流优化与限流明确提示。"
           fi
           for apk in drama-vault-share.apk drama-vault-android.apk; do
             for attempt in 1 2 3; do

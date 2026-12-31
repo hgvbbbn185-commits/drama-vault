@@ -1,7 +1,7 @@
 // Multi-engine online search + Bulletproof Poster Resolver & Native CapacitorHttp Caching
 // Focuses strictly on fast metadata + guaranteed-loadable posters (no plot summary scraping).
 
-import { compressDataUrlImage } from './storage.js?v=202606';
+import { compressDataUrlImage } from './storage.js?v=300';
 
 const BGM_API = 'https://api.bgm.tv';
 const TMDB_API = 'https://api.themoviedb.org/3';
@@ -48,7 +48,11 @@ function fetchWithTimeout(url, options = {}, timeoutMs = 7000) {
 
 async function fetchJsonText(url, options = {}, timeoutMs = 7000) {
   const res = await fetchWithTimeout(url, options, timeoutMs);
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) {
+    const err = new Error(`HTTP ${res.status}`);
+    err.status = res.status;
+    throw err;
+  }
   const text = await res.text();
   return JSON.parse(text);
 }
@@ -229,7 +233,7 @@ async function nativeDownloadPosterBase64(url) {
         const mime = detectMimeFromHeaders(res.headers, url);
         const rawDataUrl = `data:${mime};base64,${cleanB64}`;
         // Compress & verify it decodes as a real image (guards against HTML error pages!)
-        const compressed = await compressDataUrlImage(rawDataUrl, 420, 630, 0.8);
+        const compressed = await compressDataUrlImage(rawDataUrl, 360, 540, 0.76);
         return compressed;
       }
     } catch {
@@ -375,19 +379,22 @@ async function queryItunesCountry(keyword, country, media, entity) {
 }
 
 async function searchItunes(keyword, categoryHint) {
-  const queries = [];
-  if (categoryHint === 'tv' || categoryHint === 'anime' || categoryHint === 'cartoon') {
-    queries.push(queryItunesCountry(keyword, 'hk', 'movie', 'movie').catch(() => null));
-    queries.push(queryItunesCountry(keyword, 'us', 'tvShow', 'tvSeason').catch(() => null));
-  } else {
-    queries.push(queryItunesCountry(keyword, 'hk', 'movie', 'movie').catch(() => null));
-    queries.push(queryItunesCountry(keyword, 'tw', 'movie', 'movie').catch(() => null));
-  }
-
-  const responses = await Promise.all(queries);
   const rawList = [];
-  for (const res of responses) {
-    if (res && Array.isArray(res.results)) rawList.push(...res.results);
+  if (categoryHint === 'tv' || categoryHint === 'anime' || categoryHint === 'cartoon') {
+    const [hkRes, usRes] = await Promise.all([
+      queryItunesCountry(keyword, 'hk', 'movie', 'movie').catch(() => null),
+      queryItunesCountry(keyword, 'us', 'tvShow', 'tvSeason').catch(() => null),
+    ]);
+    if (hkRes && Array.isArray(hkRes.results)) rawList.push(...hkRes.results);
+    if (usRes && Array.isArray(usRes.results)) rawList.push(...usRes.results);
+  } else {
+    // Query HK first to halve Apple API rate-limit pressure; only query TW if <3 hits
+    const hkRes = await queryItunesCountry(keyword, 'hk', 'movie', 'movie');
+    if (hkRes && Array.isArray(hkRes.results)) rawList.push(...hkRes.results);
+    if (rawList.length < 3) {
+      const twRes = await queryItunesCountry(keyword, 'tw', 'movie', 'movie').catch(() => null);
+      if (twRes && Array.isArray(twRes.results)) rawList.push(...twRes.results);
+    }
   }
 
   const out = [];
@@ -624,9 +631,13 @@ async function searchTmdb(keyword, tmdbKey, categoryHint) {
     });
 }
 
-function runFastParallel(providers, graceMs = 1800, maxMs = 7500) {
+const searchCache = new Map();
+
+function runFastParallel(namedProviders, graceMs = 2000, maxMs = 7500) {
   return new Promise((resolve) => {
-    const collected = new Array(providers.length).fill(null);
+    const collected = new Array(namedProviders.length).fill(null);
+    const rateLimited = [];
+    const timedOut = [];
     let finishedCount = 0;
     let hasHits = false;
     let resolved = false;
@@ -641,13 +652,13 @@ function runFastParallel(providers, graceMs = 1800, maxMs = 7500) {
       for (const arr of collected) {
         if (Array.isArray(arr)) merged.push(...arr);
       }
-      resolve(merged);
+      resolve({ merged, rateLimited, timedOut });
     };
 
     const maxTimer = setTimeout(finish, maxMs);
 
-    providers.forEach((p, idx) => {
-      Promise.resolve(p)
+    namedProviders.forEach(({ label, promise }, idx) => {
+      Promise.resolve(promise)
         .then((res) => {
           if (Array.isArray(res) && res.length > 0) {
             collected[idx] = res;
@@ -657,10 +668,13 @@ function runFastParallel(providers, graceMs = 1800, maxMs = 7500) {
             }
           }
         })
-        .catch(() => {})
+        .catch((err) => {
+          if (err?.status === 403 || err?.status === 429) rateLimited.push(label);
+          else if (/超时|timeout/i.test(String(err?.message || ''))) timedOut.push(label);
+        })
         .finally(() => {
           finishedCount++;
-          if (finishedCount === providers.length) finish();
+          if (finishedCount === namedProviders.length) finish();
         });
     });
   });
@@ -670,16 +684,22 @@ export async function searchShowsOnline(keyword, { categoryHint = 'all', tmdbKey
   const q = String(keyword || '').trim();
   if (!q) return [];
 
-  const providers = [];
-  if (tmdbKey) providers.push(searchTmdb(q, tmdbKey, categoryHint));
-  if (isNativeApp()) providers.push(searchDouban(q, categoryHint));
-  providers.push(searchItunes(q, categoryHint));
-  providers.push(
-    searchBangumiV0(q, categoryHint).catch(() => searchBangumiLegacy(q, categoryHint))
-  );
-  if (categoryHint !== 'movie') providers.push(searchTvMaze(q, categoryHint));
+  const cacheKey = `${categoryHint}|${tmdbKey ? 't' : 'n'}|${q.toLowerCase()}`;
+  if (searchCache.has(cacheKey)) {
+    return searchCache.get(cacheKey);
+  }
 
-  const results = await runFastParallel(providers, 1800, 7500);
+  const providers = [];
+  if (tmdbKey) providers.push({ label: 'TMDB', promise: searchTmdb(q, tmdbKey, categoryHint) });
+  if (isNativeApp()) providers.push({ label: '豆瓣', promise: searchDouban(q, categoryHint) });
+  providers.push({ label: 'Apple影视', promise: searchItunes(q, categoryHint) });
+  providers.push({
+    label: 'Bangumi',
+    promise: searchBangumiV0(q, categoryHint).catch(() => searchBangumiLegacy(q, categoryHint)),
+  });
+  if (categoryHint !== 'movie') providers.push({ label: 'TVMaze', promise: searchTvMaze(q, categoryHint) });
+
+  const { merged: results, rateLimited, timedOut } = await runFastParallel(providers, 2000, 7500);
 
   const seen = new Set();
   const deduped = results.filter((item) => {
@@ -708,6 +728,12 @@ export async function searchShowsOnline(keyword, { categoryHint = 'all', tmdbKey
   };
 
   deduped.sort((a, b) => scoreItem(b) - scoreItem(a));
+  deduped._meta = { rateLimited, timedOut };
+
+  if (deduped.length > 0) {
+    if (searchCache.size >= 80) searchCache.delete(searchCache.keys().next().value);
+    searchCache.set(cacheKey, deduped);
+  }
   return deduped;
 }
 

@@ -159,8 +159,15 @@
           </div>
 
           <div class="spectrum-section">
-            <div class="section-head-row">
-              <h2 class="section-title">色彩光谱墙</h2>
+            <div class="spectrum-controls-row">
+              <div class="section-head-row compact" style="margin:0;gap:10px">
+                <h2 class="section-title">色彩光谱墙</h2>
+                <div class="spectrum-mode-pills" id="spectrum-mode-pills">
+                  <button type="button" class="spec-mode-btn active" data-spec-mode="flow">流光</button>
+                  <button type="button" class="spec-mode-btn" data-spec-mode="barcode">条码</button>
+                  <button type="button" class="spec-mode-btn" data-spec-mode="palette">星云</button>
+                </div>
+              </div>
               <button type="button" id="btn-export-spectrum" class="text-action-btn">导出</button>
             </div>
             <div id="spectrum-wall" class="spectrum-wall" aria-label="作品海报色彩光谱墙"></div>

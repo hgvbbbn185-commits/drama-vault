@@ -1109,39 +1109,253 @@ body[data-tab-bg="settings"] .ambient-bg {
   margin: 0 3px;
 }
 
-/* Color Spectrum Wall (Full Bleed Edge-to-Edge like Screenshot 1!) */
+/* Artistic 3-Mode Color Spectrum Wall */
 .spectrum-section {
   margin-bottom: 18px;
 }
 
+.spectrum-controls-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.spectrum-mode-pills {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  backdrop-filter: blur(14px);
+}
+
+.spec-mode-btn {
+  padding: 4px 11px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.72);
+  transition: all 0.16s ease;
+}
+
+.spec-mode-btn.active {
+  background: rgba(255, 255, 255, 0.92);
+  color: #1f1928;
+}
+
 .spectrum-wall {
-  margin: 0 -16px;
-  min-height: 142px;
   display: flex;
   flex-direction: column;
+  gap: 10px;
+}
+
+.spectrum-stage {
+  position: relative;
+  border-radius: 20px;
   overflow: hidden;
-  background: rgba(0, 0, 0, 0.22);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  box-shadow: 0 14px 32px rgba(15, 8, 28, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  background: rgba(20, 18, 28, 0.34);
 }
 
-.spectrum-main-row {
+/* Mode 1: Continuous Fluid Cinema Ribbon */
+.spectrum-flow-stage {
+  height: 158px;
+  display: flex;
+  position: relative;
+}
+
+.spectrum-flow-bg {
+  position: absolute;
+  inset: 0;
+}
+
+.spectrum-flow-sheen {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.22) 0%, transparent 42%, rgba(10, 6, 18, 0.42) 100%);
+}
+
+.spectrum-flow-hits {
+  position: relative;
+  z-index: 2;
   display: flex;
   width: 100%;
-  height: 122px;
+  height: 100%;
 }
 
-.spectrum-accent-row {
-  display: flex;
-  width: 100%;
-  height: 22px;
-}
-
-.spectrum-stripe {
+.spectrum-hit-slice {
   flex: 1;
   min-width: 2px;
+  height: 100%;
+  border-right: 1px solid rgba(255, 255, 255, 0.05);
+  transition: background 0.12s ease;
+}
+
+.spectrum-hit-slice:active,
+.spectrum-hit-slice.selected {
+  background: rgba(255, 255, 255, 0.24);
+  box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.72);
+}
+
+/* Mode 2: Movie Barcode Luminous Pillars */
+.spectrum-barcode-stage {
+  height: 158px;
+  display: flex;
+  gap: 2px;
+  padding: 6px;
+  background: rgba(16, 14, 24, 0.56);
+}
+
+.spectrum-pillar {
+  flex: 1;
+  min-width: 4px;
+  height: 100%;
+  border-radius: 6px;
+  position: relative;
+  overflow: hidden;
+  transition: transform 0.12s ease;
+}
+
+.spectrum-pillar:active,
+.spectrum-pillar.selected {
+  transform: scaleY(0.95);
+  box-shadow: 0 0 0 1.5px #fff;
+}
+
+/* Mode 3: 6-Card Mood Palette Grid */
+.spectrum-mood-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+}
+
+.mood-tile {
+  position: relative;
+  border-radius: 16px;
+  padding: 13px 13px 11px;
+  min-height: 82px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  box-shadow: 0 8px 20px rgba(14, 8, 26, 0.22);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  text-align: left;
+  overflow: hidden;
+}
+
+.mood-tile::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to top, rgba(12, 8, 20, 0.42) 0%, transparent 65%);
+  pointer-events: none;
+}
+
+.mood-tile-top,
+.mood-tile-sub {
+  position: relative;
+  z-index: 2;
+}
+
+.mood-tile-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.mood-name {
+  font-size: 14.5px;
+  font-weight: 800;
+  color: #fff;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+}
+
+.mood-pct {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: rgba(255, 255, 255, 0.92);
+}
+
+.mood-tile-sub {
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, 0.85);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Top-5 Representative Cinema Swatches Strip */
+.spectrum-swatches {
+  display: flex;
+  gap: 7px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-bottom: 2px;
+}
+
+.spectrum-swatches::-webkit-scrollbar { display: none; }
+
+.swatch-chip {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px 5px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.13);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, 0.9);
+}
+
+.swatch-dot {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.72);
+  flex-shrink: 0;
+}
+
+/* Interactive Film Popover on Tapping Spectrum */
+.spectrum-focus-pill {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  backdrop-filter: blur(18px);
+  font-size: 12.5px;
+}
+
+.spectrum-focus-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.spectrum-focus-title {
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .spectrum-empty {
   height: 142px;
+  border-radius: 20px;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px dashed rgba(255, 255, 255, 0.2);
   display: flex;
   align-items: center;
   justify-content: center;
