@@ -478,20 +478,21 @@ function renderShows() {
       .join('');
   }
 
-  // Attach graceful image error fallbacks (no inline onerror needed)
+  // Attach graceful image error fallbacks (handles both async error and already-failed cached images)
   container.querySelectorAll('img.poster-img').forEach((img) => {
-    img.addEventListener(
-      'error',
-      () => {
-        const title = img.dataset.fallbackTitle || '';
-        const cat = img.dataset.fallbackCat || 'tv';
-        const div = document.createElement('div');
-        div.className = `poster-fallback cat-${cat}`;
-        div.innerHTML = `<div class="poster-fallback-initial">${escapeHtml(title.slice(0, 1) || '?')}</div><div class="poster-fallback-title">${escapeHtml(title)}</div>`;
-        img.replaceWith(div);
-      },
-      { once: true }
-    );
+    const applyFallback = () => {
+      const title = img.dataset.fallbackTitle || '';
+      const cat = img.dataset.fallbackCat || 'tv';
+      const div = document.createElement('div');
+      div.className = `poster-fallback cat-${cat}`;
+      div.innerHTML = `<div class="poster-fallback-initial">${escapeHtml(title.slice(0, 1) || '?')}</div><div class="poster-fallback-title">${escapeHtml(title)}</div>`;
+      img.replaceWith(div);
+    };
+    if (img.complete && img.naturalWidth === 0) {
+      applyFallback();
+    } else {
+      img.addEventListener('error', applyFallback, { once: true });
+    }
   });
 }
 

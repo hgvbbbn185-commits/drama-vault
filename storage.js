@@ -291,7 +291,7 @@ export function getSampleShows() {
       category: 'tv',
       status: 'watching',
       rating: 8.5,
-      poster: 'https://lain.bgm.tv/pic/cover/l/44/a3/416125_2z22p.jpg',
+      poster: 'https://lain.bgm.tv/pic/cover/l/a3/57/410935_c58LD.jpg',
       summary:
         '2007年，地球基础科学出现异常扰动，纳米科学家汪淼与刑警史强联手调查科学家接连自杀之谜，逐步揭开神秘组织“科学边界”以及四光年外三体文明的惊人真相。',
       notes: '目前看到古筝行动前夕，还原度非常扎实！',
@@ -300,7 +300,7 @@ export function getSampleShows() {
       currentEp: 14,
       totalEp: 30,
       tags: ['科幻', '悬疑'],
-      sourceId: 'bgm:416125',
+      sourceId: 'bgm:410935',
       createdAt: now,
       updatedAt: now,
     }),
@@ -311,7 +311,7 @@ export function getSampleShows() {
       category: 'cartoon',
       status: 'watched',
       rating: 10,
-      poster: 'https://lain.bgm.tv/pic/cover/l/55/3f/25961_85Z8K.jpg',
+      poster: 'https://lain.bgm.tv/pic/cover/l/fd/60/25961_WDKz6.jpg',
       summary:
         '围绕家猫汤姆与机灵小老鼠杰瑞之间永无止境的追逐与斗智展开，几乎无需对白，仅靠夸张生动的动作表演与古典交响配乐，缔造了一代又一代人的经典欢笑回忆。',
       notes: '童年天花板，心情不好时随便点开一集都能笑出来。',
