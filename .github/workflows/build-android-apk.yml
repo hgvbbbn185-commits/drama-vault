@@ -74,17 +74,17 @@ jobs:
             drama-vault-android.apk
             drama-vault-share.apk
 
-      - name: Publish Signed v3.1.0 APKs to GitHub Releases
+      - name: Publish Signed v3.1.1 APKs to GitHub Releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -e
-          TAG="v3.1.0"
+          TAG="v3.1.1"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" \
               --target "${GITHUB_SHA}" \
-              --title "剧影匣 Android v3.1.0（720×1080 高清海报 · 跨源去重融合 · TMDB 超清升级）" \
-              --notes "重点升级 v3.1.0（与 v3.0.x 同签名，可直接覆盖安装无需卸载、不丢本机数据）：\n- 海报缓存与相册选图全面升级至 720×1080 高清画质（像素翻 4 倍），自动检测像素尺寸并优先挑高清竖版海报；\n- 编辑页新增「🔄 换高清海报」多图挑选条，支持跨库搜图与 TMDB 多张官方海报一键切换，老收藏也能轻松换高清封面；\n- 跨源同名同年份智能融合去重（猫眼 2500px + 爱奇艺 + Bangumi + Apple 1000×1500 + 豆瓣礼貌缓存）；\n- TMDB 升级为 w780 超清中文主力源，设置页新增免费 3 步领 Key 指引与「保存并测试连接」。"
+              --title "剧影匣 Android v3.1.1（全新深蓝电影票根图标 · 同签名直接覆盖升级）" \
+              --notes "外观更新 v3.1.1（与 v3.0.x / v3.1.0 同固定签名，可直接覆盖安装不丢本机数据）：\n- 更换全新深蓝底＋奶油黄五角星电影票根桌面图标（全分辨率无白边适配圆角方形/圆形桌面）；\n- 完整保留 v3.1.0 的 720×1080 高清海报、换高清海报多图选择器、跨源去重融合与 TMDB 超清中文库。"
           fi
           for apk in drama-vault-share.apk drama-vault-android.apk; do
             for attempt in 1 2 3; do

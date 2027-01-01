@@ -1,6 +1,6 @@
 {
   "name": "drama-vault",
-  "version": "3.1.0",
+  "version": "3.1.1",
   "private": true,
   "description": "剧影匣 - 电影票根与剧集动漫收藏 Android App & PWA",
   "scripts": {
