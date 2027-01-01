@@ -13,13 +13,13 @@ import {
   saveDataset,
   saveGitHubConfig,
   savePrefs,
-} from './storage.js?v=320';
+} from './storage.js?v=321';
 import {
   isGitHubConfigured,
   mergeDatasets,
   syncWithGitHub,
   verifyRepository,
-} from './sync.js?v=320';
+} from './sync.js?v=321';
 import {
   enrichSearchResult,
   getPosterSourceLabel,
@@ -27,7 +27,7 @@ import {
   searchHdPostersForWork,
   searchShowsOnline,
   testTmdbConnection,
-} from './search.js?v=320';
+} from './search.js?v=321';
 import {
   buildSpectrumModel,
   exportMovieTicketPng,
@@ -35,8 +35,12 @@ import {
   exportSpectrumWallPng,
   formatCinemaTicketNo,
   generateBarcodeSvg,
-} from './canvas.js?v=320';
-import { getDailyRecommendations } from './daily.js?v=320';
+} from './canvas.js?v=321';
+import {
+  extractCoreTitle,
+  getDailyRecommendations,
+  isWorkWatchedOrWatching,
+} from './daily.js?v=321';
 
 const CAT_LABELS = {
   movie: '电影',
@@ -73,6 +77,7 @@ const state = {
 
   dailyPool: [],
   dailyDateKey: '',
+  dailyPageShift: 0,
   dailyIndex: 0,
   dailyFilter: 'all', // 'all' | 'movie' | 'series'
   dailyCollapsed: false,
@@ -514,25 +519,95 @@ function updateFilterBarLabels() {
 }
 
 // ==================== DAILY AUTHORITATIVE RECOMMENDATION ====================
+const dailyPosterCache = new Map();
+const dailyPosterPending = new Set();
+const dailyPosterTried = new Set();
+
 function getFilteredDailyList() {
-  if (state.dailyFilter === 'movie') return state.dailyPool.filter((x) => x.category === 'movie');
-  if (state.dailyFilter === 'series') return state.dailyPool.filter((x) => x.category !== 'movie');
-  return state.dailyPool;
+  // Dynamically exclude ALL watched or watching works on every render (even after GitHub sync!)
+  let list = state.dailyPool.filter((x) => !isWorkWatchedOrWatching(x, state.dataset.items));
+  if (state.dailyFilter === 'movie') list = list.filter((x) => x.category === 'movie');
+  else if (state.dailyFilter === 'series') list = list.filter((x) => x.category !== 'movie');
+  return list;
 }
 
-async function loadDailyRecommendations({ forceRefresh = false } = {}) {
+async function ensureDailyPosterResolved(rec, { prewarmNext = true } = {}) {
+  if (!rec || !rec.id) return;
+  if (dailyPosterCache.has(rec.id) || dailyPosterPending.has(rec.id) || dailyPosterTried.has(rec.id)) return;
+  dailyPosterPending.add(rec.id);
+
+  try {
+    let resolvedUrl = '';
+    // Step 1: Fast-try primary poster URL (soft 3.8s timeout so slow Bangumi hosts don't stall China 5G)
+    if (isSafeImg(rec.poster)) {
+      const r1 = await Promise.race([
+        resolveReliablePoster([rec.poster]),
+        new Promise((resolve) => setTimeout(() => resolve({ ok: false, poster: '' }), 3800)),
+      ]);
+      if (r1 && r1.ok && r1.poster) resolvedUrl = r1.poster;
+    }
+    // Step 2: If missing, 404, or stalled, auto-search China-direct HD multi-engine posters (Maoyan/iQIYI/Apple/Bangumi/TMDB)
+    if (!resolvedUrl) {
+      let foundUrls = await searchHdPostersForWork(rec.title, {
+        categoryHint: rec.category || 'all',
+        tmdbKey: state.prefs.tmdbKey,
+        year: rec.year || '',
+      });
+      if (foundUrls.length === 0 && rec.originalTitle) {
+        foundUrls = await searchHdPostersForWork(rec.originalTitle, {
+          categoryHint: rec.category || 'all',
+          tmdbKey: state.prefs.tmdbKey,
+          year: rec.year || '',
+        });
+      }
+      if (foundUrls.length > 0) {
+        const r2 = await resolveReliablePoster(foundUrls);
+        if (r2.ok && r2.poster) resolvedUrl = r2.poster;
+      }
+    }
+    if (resolvedUrl) {
+      dailyPosterCache.set(rec.id, resolvedUrl);
+    } else {
+      dailyPosterTried.add(rec.id);
+    }
+    // Refresh poster box if this exact recommendation is still visible on screen
+    const visibleList = getFilteredDailyList();
+    const cur = visibleList.length ? visibleList[state.dailyIndex % visibleList.length] : null;
+    if (cur && cur.id === rec.id && resolvedUrl) {
+      const posterBox = $('daily-rec-container')?.querySelector('.daily-rec-poster');
+      if (posterBox) {
+        posterBox.innerHTML = `<img src="${esc(resolvedUrl)}" alt="${esc(rec.title)}" referrerpolicy="no-referrer">`;
+      }
+    }
+    // Pre-warm the next unseen card poster so tapping "换一部" feels instant
+    if (prewarmNext && visibleList.length > 1) {
+      const nextRec = visibleList[(state.dailyIndex + 1) % visibleList.length];
+      if (nextRec && nextRec.id !== rec.id && !dailyPosterCache.has(nextRec.id) && !dailyPosterTried.has(nextRec.id)) {
+        ensureDailyPosterResolved(nextRec, { prewarmNext: false });
+      }
+    }
+  } catch {
+    dailyPosterTried.add(rec.id);
+  } finally {
+    dailyPosterPending.delete(rec.id);
+  }
+}
+
+async function loadDailyRecommendations({ forceRefresh = false, bumpPage = false } = {}) {
+  if (bumpPage) state.dailyPageShift = (state.dailyPageShift + 1) % 6;
+  if (forceRefresh || bumpPage) dailyPosterTried.clear();
   state.dailyLoading = true;
   renderDailyRecCard();
   try {
-    const existingTitles = state.dataset.items.map((x) => x.title);
     const res = await getDailyRecommendations({
       tmdbKey: state.prefs.tmdbKey,
-      existingTitles,
-      forceRefresh,
+      libraryItems: state.dataset.items,
+      forceRefresh: forceRefresh || bumpPage,
+      pageShift: state.dailyPageShift,
     });
-    state.dailyPool = res.items || [];
+    state.dailyPool = res.pool || [];
     state.dailyDateKey = res.dateKey || '';
-    if (state.dailyIndex >= state.dailyPool.length) state.dailyIndex = 0;
+    state.dailyIndex = 0;
   } catch {
     // ignore
   } finally {
@@ -558,7 +633,18 @@ function renderDailyRecCard() {
   if (list.length === 0) {
     if (state.dailyLoading) {
       box.classList.remove('hidden', 'collapsed');
-      box.innerHTML = `<div class="daily-rec-head"><span class="daily-rec-kicker">✨ 今日权威佳片推荐</span><span class="daily-rec-mini-summary">正在获取今日高分推荐…</span></div>`;
+      box.innerHTML = `<div class="daily-rec-head"><span class="daily-rec-kicker">✨ 今日权威佳片推荐</span><span class="daily-rec-mini-summary">正在为你筛选未看高分佳片…</span></div>`;
+    } else if (state.dailyPool.length > 0) {
+      box.classList.remove('hidden', 'collapsed');
+      box.innerHTML = `
+        <div class="daily-rec-head">
+          <div class="daily-rec-title-group">
+            <span class="daily-rec-kicker">✨ 今日权威佳片</span>
+            <span class="daily-rec-mini-summary">本批推荐你都已看过或在看！</span>
+          </div>
+          <button type="button" class="daily-btn primary" data-daily-more>换一批未看</button>
+        </div>
+      `;
     } else {
       box.classList.add('hidden');
     }
@@ -566,9 +652,17 @@ function renderDailyRecCard() {
   }
 
   const rec = list[state.dailyIndex % list.length];
-  const owned = state.dataset.items.some(
-    (x) => (x.title || '').trim().toLowerCase() === (rec.title || '').trim().toLowerCase()
+  const recCore = extractCoreTitle(rec.title);
+  const inWish = state.dataset.items.some(
+    (x) => x.status === 'wish' && extractCoreTitle(x.title) === recCore
   );
+
+  // Trigger bulletproof native/multi-engine poster resolver in background if not cached yet
+  const cachedPoster = dailyPosterCache.get(rec.id);
+  const displayPoster = cachedPoster || (isSafeImg(rec.poster) && !window.Capacitor?.isNativePlatform?.() ? rec.poster : '');
+  if (!dailyPosterCache.has(rec.id)) {
+    ensureDailyPosterResolved(rec);
+  }
 
   box.classList.remove('hidden');
   box.classList.toggle('collapsed', state.dailyCollapsed);
@@ -609,8 +703,8 @@ function renderDailyRecCard() {
     <div class="daily-rec-body">
       <div class="daily-rec-poster">
         ${
-          isSafeImg(rec.poster)
-            ? `<img src="${esc(rec.poster)}" alt="${esc(rec.title)}" referrerpolicy="no-referrer" data-poster-src="${esc(rec.poster)}" data-fb-title="${esc(rec.title)}" data-fb-c1="${esc(c1)}" data-fb-c2="${esc(c2)}">`
+          isSafeImg(displayPoster)
+            ? `<img src="${esc(displayPoster)}" alt="${esc(rec.title)}" referrerpolicy="no-referrer" data-poster-src="${esc(displayPoster)}" data-fb-title="${esc(rec.title)}" data-fb-c1="${esc(c1)}" data-fb-c2="${esc(c2)}">`
             : `<div class="poster-fallback" style="background:linear-gradient(145deg,${esc(c1)},${esc(c2)})"><div class="poster-fallback-big">${esc((rec.title || '影')[0])}</div></div>`
         }
       </div>
@@ -630,7 +724,7 @@ function renderDailyRecCard() {
       <span class="daily-rec-source">${esc(rec.sourceBadge || '权威高分榜')}</span>
       <div class="daily-rec-btns">
         <button type="button" class="daily-btn" data-daily-next>换一部</button>
-        <button type="button" class="daily-btn ${owned ? 'saved' : 'primary'}" data-daily-wish ${owned ? 'disabled' : ''}>${owned ? '✓ 已在片库' : '+ 加入想看'}</button>
+        <button type="button" class="daily-btn ${inWish ? 'saved' : 'primary'}" data-daily-wish ${inWish ? 'disabled' : ''}>${inWish ? '✓ 已在想看' : '+ 加入想看'}</button>
       </div>
     </div>
   `;
@@ -641,22 +735,32 @@ async function addCurrentDailyRecToWish() {
   const list = getFilteredDailyList();
   const rec = list[state.dailyIndex % list.length];
   if (!rec) return;
-  const exists = state.dataset.items.some(
-    (x) => (x.title || '').trim().toLowerCase() === (rec.title || '').trim().toLowerCase()
-  );
+  const recCore = extractCoreTitle(rec.title);
+  const exists = state.dataset.items.some((x) => extractCoreTitle(x.title) === recCore);
   if (exists) {
     showToast(`《${rec.title}》已在你的片库中`);
     return;
   }
 
   showToast(`正在收藏《${rec.title}》到想看…`);
-  let finalPoster = rec.poster || '';
+  let finalPoster = dailyPosterCache.get(rec.id) || rec.poster || '';
   let colors = null;
-  if (finalPoster) {
-    const resolved = await resolveReliablePoster([finalPoster]);
-    if (resolved.ok && resolved.poster) {
-      finalPoster = resolved.poster;
-      colors = resolved.colors;
+  if (!finalPoster || !finalPoster.startsWith('data:')) {
+    const candidates = finalPoster ? [finalPoster] : [];
+    if (candidates.length === 0) {
+      const found = await searchHdPostersForWork(rec.title, {
+        categoryHint: rec.category || 'all',
+        tmdbKey: state.prefs.tmdbKey,
+        year: rec.year || '',
+      });
+      candidates.push(...found);
+    }
+    if (candidates.length > 0) {
+      const resolved = await resolveReliablePoster(candidates);
+      if (resolved.ok && resolved.poster) {
+        finalPoster = resolved.poster;
+        colors = resolved.colors;
+      }
     }
   }
 
@@ -2205,6 +2309,10 @@ function bindEvents() {
 
   // Daily Authoritative Recommendation interactions
   $('daily-rec-container').addEventListener('click', (e) => {
+    if (e.target.closest('[data-daily-more]')) {
+      loadDailyRecommendations({ forceRefresh: true, bumpPage: true });
+      return;
+    }
     if (e.target.closest('[data-daily-toggle]')) {
       state.dailyCollapsed = !state.dailyCollapsed;
       renderDailyRecCard();
@@ -2226,9 +2334,13 @@ function bindEvents() {
     if (e.target.closest('[data-daily-next]')) {
       const list = getFilteredDailyList();
       if (list.length > 0) {
-        state.dailyIndex = (state.dailyIndex + 1) % list.length;
-        state.dailyPlotExpanded = false;
-        renderDailyRecCard();
+        if (state.dailyIndex + 1 >= list.length) {
+          loadDailyRecommendations({ forceRefresh: true, bumpPage: true });
+        } else {
+          state.dailyIndex += 1;
+          state.dailyPlotExpanded = false;
+          renderDailyRecCard();
+        }
       }
       return;
     }

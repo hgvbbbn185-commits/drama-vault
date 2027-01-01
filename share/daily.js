@@ -1,9 +1,8 @@
-// Daily Authoritative Movie & TV Recommendation Engine (Share Edition — zero API keys/personal refs)
-// Live Bangumi Top Ranked Live-Action & Anime/Films + Curated Classic Anthology.
+// Daily Authoritative Movie & TV Recommendation Engine (Share Edition v3.2.1 — zero API keys/personal refs)
 
 const BGM_API = 'https://api.bgm.tv';
 const NATIVE_UA = 'DramaVault/3.2 (Android)';
-const DAILY_CACHE_KEY = 'dv_share_daily_rec_v1';
+const DAILY_CACHE_KEY = 'dv_share_daily_rec_v2';
 
 const CURATED_CLASSICS = [
   {
@@ -19,7 +18,7 @@ const CURATED_CLASSICS = [
     sourceBadge: 'IMDb / 豆瓣 Top 250',
     genres: ['剧情', '犯罪', '励志'],
     summary: '银行家安迪被冤枉谋杀妻子入狱，在肖申克监狱近二十年的岁月里，他凭借冷静的头脑与不灭的希望重塑了囚犯们的精神世界，并悄然筹划了一场跨越十九年的自由救赎。',
-    poster: 'https://lain.bgm.tv/pic/cover/l/8b/50/130198_o2kK4.jpg',
+    poster: '',
   },
   {
     id: 'curated_interstellar',
@@ -34,7 +33,7 @@ const CURATED_CLASSICS = [
     sourceBadge: 'IMDb / 豆瓣高分榜',
     genres: ['科幻', '冒险', '剧情'],
     summary: '近未来地球沙尘肆虐、农作物接连枯萎，前宇航员库珀告别挚爱的女儿，率队穿越土星旁的神秘虫洞，在黑洞引力与时间膨胀的极端尺度下为人类寻找新家园。',
-    poster: 'https://lain.bgm.tv/pic/cover/l/79/c9/117756_7m06c.jpg',
+    poster: '',
   },
   {
     id: 'curated_long_season',
@@ -49,27 +48,27 @@ const CURATED_CLASSICS = [
     sourceBadge: '豆瓣华语剧集高分榜',
     genres: ['悬疑', '家庭', '生活'],
     summary: '东北小城桦林的秋天里，出租车司机王响因一起套牌车意外，与妹夫龚彪、退休刑警马德胜再次卷入十八年前的旧案。三条时间线交织，缓缓揭开时代洪流下小人物的命运与执念。',
-    poster: 'https://lain.bgm.tv/pic/cover/l/0c/c8/431954_83z54.jpg',
+    poster: '',
   },
   {
     id: 'curated_breaking_bad',
-    title: '绝命毒师 第一季',
+    title: '绝命毒师',
     originalTitle: 'Breaking Bad',
     category: 'tv',
     year: '2008',
     region: '美国',
     runtime: 47,
-    totalEp: 7,
+    totalEp: 62,
     score: 9.5,
     sourceBadge: 'IMDb 剧集榜 #1',
     genres: ['犯罪', '剧情', '惊悚'],
     summary: '性格木讷的高中化学老师沃尔特·怀特确诊肺癌晚期，为给家人留下遗产，他与昔日问题学生杰西联手利用高超化学知识涉足地下交易，却一步步走向失控的深渊。',
-    poster: 'https://lain.bgm.tv/pic/cover/l/71/71/1344_8w4p3.jpg',
+    poster: '',
   },
   {
     id: 'curated_true_detective',
     title: '真探 第一季',
-    originalTitle: 'True Detective Season 1',
+    originalTitle: 'True Detective',
     category: 'tv',
     year: '2014',
     region: '美国',
@@ -94,7 +93,7 @@ const CURATED_CLASSICS = [
     sourceBadge: '豆瓣韩剧高分榜 #1',
     genres: ['剧情', '家庭', '喜剧'],
     summary: '1988年首尔双门洞一条普通小巷里住着五户吵闹却彼此依偎的人家。五个一起长大的孩子在青春悸动、升学压力与邻里烟火气中，书写了最温暖也最催泪的岁月情书。',
-    poster: 'https://lain.bgm.tv/pic/cover/l/38/03/151753_e66n0.jpg',
+    poster: '',
   },
   {
     id: 'curated_parasite',
@@ -109,7 +108,7 @@ const CURATED_CLASSICS = [
     sourceBadge: '奥斯卡最佳影片',
     genres: ['剧情', '惊悚', '黑色幽默'],
     summary: '住在半地下室的一家四口靠着机敏与伪装，陆续进入豪宅富人朴社长家中担任家教、司机与管家。然而一个暴雨夜的意外来客，瞬间撕裂了两个阶层脆弱而荒诞的共生关系。',
-    poster: 'https://lain.bgm.tv/pic/cover/l/a2/55/283082_c494C.jpg',
+    poster: '',
   },
   {
     id: 'curated_chernobyl',
@@ -124,7 +123,7 @@ const CURATED_CLASSICS = [
     sourceBadge: 'IMDb 迷你剧高分榜',
     genres: ['历史', '剧情', '灾难'],
     summary: '真实还原1986年切尔诺贝利核电站爆炸后的惊心动魄。在层层隐瞒与无形致命辐射之间，核物理学家列加索夫与消防员、矿工、志愿者们以血肉之躯堵住灾难的缺口。',
-    poster: 'https://lain.bgm.tv/pic/cover/l/83/4e/282680_W05yA.jpg',
+    poster: '',
   },
   {
     id: 'curated_budapest',
@@ -139,7 +138,7 @@ const CURATED_CLASSICS = [
     sourceBadge: '柏林银熊奖 / IMDb Top 250',
     genres: ['喜剧', '冒险', '剧情'],
     summary: '战乱将至的欧洲山巅，传奇礼宾员古斯塔夫与门童零因一幅失窃的文艺复兴名画卷入家族遗产争夺。韦斯·安德森用极致对称的糖果色构图，拍出一部优雅又伤感的旧时代童话。',
-    poster: 'https://lain.bgm.tv/pic/cover/l/d7/2e/105579_nN7W8.jpg',
+    poster: '',
   },
   {
     id: 'curated_zootopia',
@@ -154,7 +153,7 @@ const CURATED_CLASSICS = [
     sourceBadge: '奥斯卡最佳动画长片',
     genres: ['动画', '喜剧', '悬疑'],
     summary: '怀揣警察梦的兔子朱迪来到现代化大都会动物城，却只能先从开罚单做起。为了在48小时内破获一桩离奇失踪案，她不得不与油嘴滑舌的狐狸尼克组成搭档，揭穿城市深处的偏见与阴谋。',
-    poster: 'https://lain.bgm.tv/pic/cover/l/9b/6c/168789_0B63h.jpg',
+    poster: '',
   },
   {
     id: 'curated_walle',
@@ -169,7 +168,7 @@ const CURATED_CLASSICS = [
     sourceBadge: '奥斯卡最佳动画长片',
     genres: ['动画', '科幻', '爱情'],
     summary: '2805年人类已撤离满目垃圾的地球，孤独的清扫机器人瓦力数百年来一边压垃圾块一边珍藏小物件。直到银白色的探测机器人伊娃降临，一段跨越星际的纯真浪漫与地球重启之旅就此展开。',
-    poster: 'https://lain.bgm.tv/pic/cover/l/16/09/1887_j6A7F.jpg',
+    poster: '',
   },
   {
     id: 'curated_frieren',
@@ -187,21 +186,6 @@ const CURATED_CLASSICS = [
     poster: 'https://lain.bgm.tv/pic/cover/l/13/c5/400602_ZI8Y9.jpg',
   },
   {
-    id: 'curated_fmab',
-    title: '钢之炼金术师 FULLMETAL ALCHEMIST',
-    originalTitle: '鋼の錬金術師 FULLMETAL ALCHEMIST',
-    category: 'anime',
-    year: '2009',
-    region: '日本',
-    runtime: 24,
-    totalEp: 64,
-    score: 9.5,
-    sourceBadge: 'Bangumi / IMDb 动漫殿堂',
-    genres: ['奇幻', '冒险', '热血'],
-    summary: '艾尔利克兄弟因触犯炼金术禁忌试图复活母亲而付出惨痛代价。哥哥爱德华成为国家炼金术师，带着灵魂寄宿在铠甲里的弟弟踏上寻找贤者之石的旅途，逐步揭开吞噬整个国家的惊天阴谋。',
-    poster: 'https://lain.bgm.tv/pic/cover/l/6b/6a/1428_51910.jpg',
-  },
-  {
     id: 'curated_coco',
     title: '寻梦环游记',
     originalTitle: 'Coco',
@@ -214,7 +198,7 @@ const CURATED_CLASSICS = [
     sourceBadge: '奥斯卡最佳动画 / 豆瓣 Top 250',
     genres: ['动画', '音乐', '家庭'],
     summary: '热爱音乐的墨西哥男孩米格出身世代禁乐的鞋匠之家，亡灵节当晚他意外闯入五彩斑斓的亡灵世界。在落魄乐手埃克托的陪伴下，他寻找家族尘封已久的秘密，也懂了“死亡不是终点，遗忘才是”。',
-    poster: 'https://lain.bgm.tv/pic/cover/l/f1/33/212279_W837E.jpg',
+    poster: '',
   },
   {
     id: 'curated_inception',
@@ -229,22 +213,67 @@ const CURATED_CLASSICS = [
     sourceBadge: 'IMDb / 豆瓣 Top 250',
     genres: ['科幻', '悬疑', '动作'],
     summary: '盗梦高手柯布擅长潜入他人潜意识窃取机密，为了洗清罪名回家与孩子团聚，他接下了一项看似不可能的任务——不是窃取，而是在层层嵌套的四重梦境深处植入一个足以改变商业帝国的念头。',
-    poster: 'https://lain.bgm.tv/pic/cover/l/3e/30/41510_h6H5o.jpg',
+    poster: '',
   },
   {
     id: 'curated_bcs',
-    title: '风骚律师 第一季',
+    title: '风骚律师',
     originalTitle: 'Better Call Saul',
     category: 'tv',
     year: '2015',
     region: '美国',
     runtime: 47,
-    totalEp: 10,
+    totalEp: 63,
     score: 9.3,
     sourceBadge: 'IMDb / 豆瓣高分美剧',
     genres: ['犯罪', '剧情', '律政'],
     summary: '在成为名声大噪的“索尔·古德曼”之前，吉米·麦吉尔只是个住在美甲店后屋、努力想得到天才律师哥哥认可的小人物。细腻克制的镜头记录了他如何在理想、亲情与现实泥潭之间一步步蜕变。',
-    poster: 'https://lain.bgm.tv/pic/cover/l/4c/e3/125052_X4n81.jpg',
+    poster: '',
+  },
+  {
+    id: 'curated_truman',
+    title: '楚门的世界',
+    originalTitle: 'The Truman Show',
+    category: 'movie',
+    year: '1998',
+    region: '美国',
+    runtime: 103,
+    totalEp: 1,
+    score: 9.4,
+    sourceBadge: 'IMDb / 豆瓣 Top 250',
+    genres: ['剧情', '科幻', '讽刺'],
+    summary: '楚门从小生活在一座阳光明媚的海滨小镇，直到某天一盏天降聚光灯和接连出现的诡异破绽，让他惊觉自己三十年的全部人生竟是一场面向全球直播的真人秀，身边所有人都是演员。',
+    poster: '',
+  },
+  {
+    id: 'curated_silent_truth',
+    title: '沉默的真相',
+    originalTitle: 'The Long Night',
+    category: 'tv',
+    year: '2020',
+    region: '中国大陆',
+    runtime: 50,
+    totalEp: 12,
+    score: 9.0,
+    sourceBadge: '豆瓣华语悬疑剧高分榜',
+    genres: ['悬疑', '犯罪', '剧情'],
+    summary: '一起地铁抛尸案的嫌疑人张超当场认罪却在庭审时突然翻供，引出十年前检察官江阳耗尽青春、前途乃至生命追查冤案的悲壮长夜。三代追光者接力，只为让真相重见天日。',
+    poster: '',
+  },
+  {
+    id: 'curated_green_book',
+    title: '绿皮书',
+    originalTitle: 'Green Book',
+    category: 'movie',
+    year: '2018',
+    region: '美国',
+    runtime: 130,
+    totalEp: 1,
+    score: 8.9,
+    sourceBadge: '奥斯卡最佳影片',
+    genres: ['剧情', '喜剧', '传记'],
+    summary: '1962年，脾气火爆的意大利裔司机托尼受雇护送优雅孤傲的黑人钢琴家唐·雪利深入美国南方巡演。一路依赖一本《绿皮书》指南的两人，在冲突与偏见中结下跨越阶层与肤色的真挚友谊。',
+    poster: '',
   },
 ];
 
@@ -266,10 +295,49 @@ function daySeedNumber(dateKey) {
   return Math.abs(h);
 }
 
-function normTitle(t) {
-  return String(t || '')
-    .toLowerCase()
-    .replace(/[《》「」『』【】()（）\[\]·・:：\-—_~～!！?？,，.。'’"“”\s]+/g, '');
+export function extractCoreTitle(raw) {
+  let s = String(raw || '').toLowerCase().trim();
+  if (!s) return '';
+  s = s.replace(/[（(\[【][^）)\]】]{1,24}[）)\]】]/g, '');
+  s = s
+    .replace(/第[一二三四五六七八九十百\d]+[季部集期话卷篇]/g, '')
+    .replace(/\b(season|series|part|vol|volume)\s*\d+\b/gi, '')
+    .replace(/\bs\d{1,2}\b/gi, '')
+    .replace(/(剧场版|电影版|完整版|加长版|重映版|导演剪辑版|未删减版|网剧|全集|最终季|完结篇|imax|3d|4d|hd)/gi, '');
+  s = s.replace(/[《》「」『』【】()（）\[\]·・:：\-—_~～!！?？,，.。'’"“”\s]+/g, '');
+  return s;
+}
+
+export function isWorkWatchedOrWatching(rec, libraryItems = []) {
+  if (!rec || !Array.isArray(libraryItems) || libraryItems.length === 0) return false;
+  const recId = String(rec.id || '').trim();
+  const recCore = extractCoreTitle(rec.title);
+  const recOrig = extractCoreTitle(rec.originalTitle);
+  const recKeys = [recCore, recOrig].filter(Boolean);
+
+  for (const item of libraryItems) {
+    if (!item || (item.status !== 'watched' && item.status !== 'watching')) continue;
+    if (recId && item.sourceId && recId === item.sourceId) return true;
+
+    const itemCore = extractCoreTitle(item.title);
+    const itemOrig = extractCoreTitle(item.originalTitle);
+    const itemKeys = [itemCore, itemOrig].filter(Boolean);
+
+    for (const rk of recKeys) {
+      for (const ik of itemKeys) {
+        if (rk === ik) return true;
+        if (rk.length >= 3 && ik.length >= 3 && (rk.includes(ik) || ik.includes(rk))) {
+          const minLen = Math.min(rk.length, ik.length);
+          const maxLen = Math.max(rk.length, ik.length);
+          const longer = rk.length >= ik.length ? rk : ik;
+          const shorter = rk.length >= ik.length ? ik : rk;
+          const diff = longer.replace(shorter, '');
+          if (minLen / maxLen >= 0.55 && !/^(\d+|ii|iii|iv|v|vi)$/i.test(diff)) return true;
+        }
+      }
+    }
+  }
+  return false;
 }
 
 function toHttpsUrl(u) {
@@ -294,7 +362,7 @@ function cleanPlotSummary(text) {
   return s.length > 220 ? `${s.slice(0, 218)}…` : s;
 }
 
-function fetchJsonTimeout(url, options = {}, timeoutMs = 6000) {
+function fetchJsonTimeout(url, options = {}, timeoutMs = 6500) {
   return new Promise((resolve, reject) => {
     let settled = false;
     const timer = setTimeout(() => {
@@ -325,36 +393,36 @@ function fetchJsonTimeout(url, options = {}, timeoutMs = 6000) {
   });
 }
 
-async function fetchBangumiTopPool(seed) {
+async function fetchBangumiTopPool(seed, pageShift = 0) {
   const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
   if (isNativeApp()) headers['User-Agent'] = NATIVE_UA;
 
-  const offReal = (seed % 8) * 12;
-  const offAnim = ((seed >> 2) % 8) * 12;
+  const offReal = ((seed + pageShift * 3) % 10) * 16;
+  const offAnim = (((seed >> 2) + pageShift * 3) % 10) * 16;
 
   const [realRes, animRes] = await Promise.all([
     fetchJsonTimeout(
-      `${BGM_API}/v0/search/subjects?limit=15&offset=${offReal}`,
+      `${BGM_API}/v0/search/subjects?limit=24&offset=${offReal}`,
       {
         method: 'POST',
         headers,
         body: JSON.stringify({
           keyword: '',
           sort: 'rank',
-          filter: { type: [6], rating: ['>=7.5'], rank: ['>0', '<=220'], nsfw: false },
+          filter: { type: [6], rating: ['>=7.5'], rank: ['>0', '<=320'], nsfw: false },
         }),
       },
       6500
     ).catch(() => null),
     fetchJsonTimeout(
-      `${BGM_API}/v0/search/subjects?limit=12&offset=${offAnim}`,
+      `${BGM_API}/v0/search/subjects?limit=20&offset=${offAnim}`,
       {
         method: 'POST',
         headers,
         body: JSON.stringify({
           keyword: '',
           sort: 'rank',
-          filter: { type: [2], rating: ['>=7.8'], rank: ['>0', '<=200'], nsfw: false },
+          filter: { type: [2], rating: ['>=7.8'], rank: ['>0', '<=280'], nsfw: false },
         }),
       },
       6500
@@ -419,47 +487,58 @@ function deterministicShuffle(arr, seed) {
   return copy;
 }
 
-function readDailyCache(dateKey) {
+function readDailyCache(dateKey, pageShift) {
   try {
     const raw = JSON.parse(localStorage.getItem(DAILY_CACHE_KEY) || 'null');
-    if (raw && raw.dateKey === dateKey && Array.isArray(raw.pool) && raw.pool.length > 0) return raw.pool;
+    if (
+      raw &&
+      raw.dateKey === dateKey &&
+      Number(raw.pageShift || 0) === Number(pageShift || 0) &&
+      Array.isArray(raw.pool) &&
+      raw.pool.length > 0
+    ) {
+      return raw.pool;
+    }
   } catch {
     // ignore
   }
   return null;
 }
 
-function writeDailyCache(dateKey, pool) {
+function writeDailyCache(dateKey, pageShift, pool) {
   try {
-    localStorage.setItem(DAILY_CACHE_KEY, JSON.stringify({ dateKey, pool: pool.slice(0, 48) }));
+    localStorage.setItem(DAILY_CACHE_KEY, JSON.stringify({ dateKey, pageShift, pool: pool.slice(0, 72) }));
   } catch {
     // ignore
   }
 }
 
-export async function getDailyRecommendations({ existingTitles = [], forceRefresh = false } = {}) {
+export async function getDailyRecommendations({ libraryItems = [], forceRefresh = false, pageShift = 0 } = {}) {
   const dateKey = getTodayDateKey();
   const seed = daySeedNumber(dateKey);
 
-  let pool = !forceRefresh ? readDailyCache(dateKey) : null;
+  let pool = !forceRefresh ? readDailyCache(dateKey, pageShift) : null;
   if (!pool) {
-    const livePool = await fetchBangumiTopPool(seed);
-    const combined = [...deterministicShuffle(livePool, seed), ...deterministicShuffle(CURATED_CLASSICS, seed ^ 0x9e3779b9)];
+    const livePool = await fetchBangumiTopPool(seed, pageShift);
+    const combined = [
+      ...deterministicShuffle(livePool, seed ^ (pageShift * 2654435761)),
+      ...deterministicShuffle(CURATED_CLASSICS, (seed ^ 0x9e3779b9) + pageShift),
+    ];
     const seen = new Set();
     pool = [];
     for (const item of combined) {
-      const k = normTitle(item.title);
+      const k = extractCoreTitle(item.title);
       if (!k || seen.has(k)) continue;
       seen.add(k);
       pool.push(item);
     }
-    if (livePool.length > 0) writeDailyCache(dateKey, pool);
+    if (livePool.length > 0) writeDailyCache(dateKey, pageShift, pool);
   }
 
-  const ownedSet = new Set((existingTitles || []).map(normTitle).filter(Boolean));
-  const unseen = pool.filter((x) => !ownedSet.has(normTitle(x.title)));
+  const unseen = pool.filter((x) => !isWorkWatchedOrWatching(x, libraryItems));
   return {
     dateKey,
-    items: unseen.length > 0 ? unseen : pool,
+    pool,
+    items: unseen,
   };
 }
