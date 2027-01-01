@@ -1,13 +1,18 @@
-// Multi-engine Chinese-first online search for Share Edition
+// Multi-engine HD Chinese-first online search for Share Edition
 // Zero personal identifiers, zero API key inputs, zero plot summary scraping.
-// Engines: iQIYI + Maoyan + Douban (native China direct) + Bangumi (v0 + legacy) + Apple iTunes + TVMaze
+// Engines: Maoyan (2500px HD) + iQIYI + Douban (polite cache) + Bangumi (v0 + legacy) + Apple (1000x1500 HD) + TVMaze
 
 import { compressDataUrlImage } from './storage.js';
 
 const BGM_API = 'https://api.bgm.tv';
-const NATIVE_UA = 'DramaVault/3.0 (Android)';
+const NATIVE_UA = 'DramaVault/3.1 (Android)';
 const MOBILE_UA =
-  'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36';
+  'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36';
+
+const DOUBAN_COOLDOWN_KEY = 'dv_share_douban_cooldown_until';
+const DOUBAN_CACHE_KEY = 'dv_share_douban_cache_v1';
+const DOUBAN_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const DOUBAN_COOLDOWN_MS = 15 * 60 * 1000;
 
 export function isNativeApp() {
   return Boolean(window.Capacitor?.isNativePlatform?.());
@@ -134,6 +139,12 @@ function toHttpsUrl(u) {
   return s;
 }
 
+function normalizeTitleKey(title) {
+  return String(title || '')
+    .toLowerCase()
+    .replace(/[《》「」『』【】()（）\[\]·・:：\-—_~～!！?？,，.。'’"“”\s]+/g, '');
+}
+
 function guessCategoryFromBangumi(subject, hint) {
   if (hint === 'movie') return 'movie';
   const tags = (subject.tags || []).map((t) => (typeof t === 'string' ? t : t.name || ''));
@@ -153,6 +164,31 @@ function guessCategoryFromBangumi(subject, hint) {
   return 'anime';
 }
 
+export function getPosterSourceLabel(url) {
+  const u = String(url || '');
+  if (/pipi\.cn|meituan\.net|maoyan\.com/i.test(u)) return '猫眼原图';
+  if (/mzstatic\.com/i.test(u)) return 'Apple 高清';
+  if (/doubanio\.com/i.test(u)) return '豆瓣';
+  if (/bgm\.tv/i.test(u)) return 'Bangumi';
+  if (/iqiyipic\.com|qiyipic\.com/i.test(u)) return '爱奇艺';
+  if (/tvmaze\.com/i.test(u)) return 'TVMaze';
+  return '在线海报';
+}
+
+function getPosterSourcePriority(url) {
+  const u = String(url || '');
+  if (/pipi\.cn|meituan\.net|maoyan\.com/i.test(u)) return 88;
+  if (/mzstatic\.com.*1000x1500/i.test(u)) return 85;
+  if (/mzstatic\.com/i.test(u)) return 80;
+  if (/doubanio\.com.*l_ratio_poster/i.test(u)) return 76;
+  if (/lain\.bgm\.tv\/pic\/cover\/l\//i.test(u)) return 72;
+  if (/doubanio\.com.*m_ratio_poster/i.test(u)) return 60;
+  if (/iqiyipic\.com|qiyipic\.com/i.test(u)) return 52;
+  if (/tvmaze\.com/i.test(u)) return 46;
+  if (/doubanio\.com.*s_ratio_poster/i.test(u)) return 18;
+  return 40;
+}
+
 export function derivePosterVariants(url) {
   const raw = String(url || '').trim();
   if (!raw) return [];
@@ -164,38 +200,36 @@ export function derivePosterVariants(url) {
   if (/pipi\.cn|meituan\.net|maoyan\.com/i.test(httpsUrl)) {
     if (httpsUrl.includes('/w.h/')) {
       out.push(httpsUrl.replace('/w.h/', '/'));
-      out.push(httpsUrl.replace('/w.h/', '/360.540/'));
+      out.push(httpsUrl.replace('/w.h/', '/720.1080/'));
     } else if (httpsUrl.includes('w.h')) {
-      out.push(httpsUrl.replace('w.h', '360.540'));
+      out.push(httpsUrl.replace('w.h', '720.1080'));
     }
     out.push(httpsUrl);
   } else if (/doubanio\.com/i.test(httpsUrl)) {
-    if (httpsUrl.includes('/s_ratio_poster/')) {
-      out.push(httpsUrl.replace('/s_ratio_poster/', '/l_ratio_poster/'));
-      out.push(httpsUrl.replace('/s_ratio_poster/', '/m_ratio_poster/'));
-    } else if (httpsUrl.includes('/m_ratio_poster/')) {
-      out.push(httpsUrl.replace('/m_ratio_poster/', '/l_ratio_poster/'));
-      out.push(httpsUrl.replace('/m_ratio_poster/', '/s_ratio_poster/'));
-    } else if (httpsUrl.includes('/l_ratio_poster/')) {
-      out.push(httpsUrl);
-      out.push(httpsUrl.replace('/l_ratio_poster/', '/m_ratio_poster/'));
-      out.push(httpsUrl.replace('/l_ratio_poster/', '/s_ratio_poster/'));
-    }
+    const baseL = httpsUrl.replace(/\/(s|m)_ratio_poster\//, '/l_ratio_poster/');
+    const baseM = httpsUrl.replace(/\/(s|l)_ratio_poster\//, '/m_ratio_poster/');
+    const baseS = httpsUrl.replace(/\/(m|l)_ratio_poster\//, '/s_ratio_poster/');
+    out.push(baseL);
+    if (baseL.endsWith('.webp')) out.push(baseL.slice(0, -5) + '.jpg');
+    out.push(baseM);
+    if (baseM.endsWith('.webp')) out.push(baseM.slice(0, -5) + '.jpg');
+    out.push(baseS);
+  } else if (/mzstatic\.com/i.test(httpsUrl)) {
+    out.push(httpsUrl.replace(/\d+x\d+bb\./i, '1000x1500bb.'));
+    out.push(httpsUrl.replace(/\d+x\d+bb\./i, '600x900bb.'));
     out.push(httpsUrl);
-    for (const u of [...out]) {
-      if (u.endsWith('.webp')) out.push(u.slice(0, -5) + '.jpg');
-    }
   } else if (/iqiyipic\.com|qiyipic\.com/i.test(httpsUrl)) {
+    const stripped = httpsUrl.replace(/_\d{2,4}_\d{2,4}(\.\w+)$/, '$1');
+    if (stripped !== httpsUrl) {
+      out.push(stripped);
+      out.push(httpsUrl.replace(/_\d{2,4}_\d{2,4}(\.\w+)$/, '_480_640$1'));
+    }
     out.push(httpsUrl);
     if (raw.startsWith('http://')) out.push(raw);
-  } else if (/mzstatic\.com/i.test(httpsUrl)) {
-    out.push(httpsUrl);
-    out.push(httpsUrl.replace(/\d+x\d+bb\./i, '400x600bb.'));
-    out.push(httpsUrl.replace(/\d+x\d+bb\./i, '200x300bb.'));
   } else if (/lain\.bgm\.tv\/pic\/cover\//i.test(httpsUrl)) {
+    out.push(httpsUrl.replace(/\/pic\/cover\/[cmgs]\//, '/pic/cover/l/'));
+    out.push(httpsUrl.replace(/\/pic\/cover\/[lmgs]\//, '/pic/cover/c/'));
     out.push(httpsUrl);
-    out.push(httpsUrl.replace('/pic/cover/l/', '/pic/cover/c/'));
-    out.push(httpsUrl.replace('/pic/cover/l/', '/pic/cover/m/'));
   } else {
     out.push(httpsUrl);
     if (raw !== httpsUrl) out.push(raw);
@@ -237,6 +271,21 @@ function detectMimeFromHeaders(headers = {}, url = '') {
   return 'image/jpeg';
 }
 
+function scoreImageDimensions(w, h) {
+  if (!w || !h) return 0;
+  const isPortrait = h >= w * 1.1;
+  const minDim = Math.min(w, h);
+  let score = Math.min(w, 800) + Math.min(h, 1200) * 0.5;
+  if (isPortrait) score += 600;
+  if (minDim < 260) score -= 500;
+  else if (minDim < 360) score -= 180;
+  return score;
+}
+
+function isSharpPortrait(w, h) {
+  return w >= 380 && h >= 520 && h >= w * 1.1;
+}
+
 async function nativeDownloadPosterBase64(url) {
   const http = getNativeHttpPlugin();
   if (!http || !url || url.startsWith('data:image/')) return null;
@@ -250,28 +299,28 @@ async function nativeDownloadPosterBase64(url) {
           responseType: 'blob',
           headers,
           connectTimeout: 6500,
-          readTimeout: 7500,
+          readTimeout: 8500,
         }),
-        new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 8000)),
+        new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 9000)),
       ]);
       if (res && res.status >= 200 && res.status < 300 && typeof res.data === 'string' && res.data.length > 200) {
         const cleanB64 = res.data.replace(/[\r\n\s]+/g, '');
         const mime = detectMimeFromHeaders(res.headers, url);
         const rawDataUrl = `data:${mime};base64,${cleanB64}`;
-        const compressed = await compressDataUrlImage(rawDataUrl, 360, 540, 0.76);
+        const compressed = await compressDataUrlImage(rawDataUrl, 720, 1080, 0.88);
         return compressed;
       }
     } catch {
-      // try next header attempt
+      // try next
     }
   }
   return null;
 }
 
-function testWebImageLoads(url, timeoutMs = 6000) {
+function probeWebImage(url, timeoutMs = 6000) {
   return new Promise((resolve) => {
     if (!url) {
-      resolve(false);
+      resolve({ ok: false, width: 0, height: 0 });
       return;
     }
     const img = new Image();
@@ -280,21 +329,21 @@ function testWebImageLoads(url, timeoutMs = 6000) {
     const timer = setTimeout(() => {
       if (!done) {
         done = true;
-        resolve(false);
+        resolve({ ok: false, width: 0, height: 0 });
       }
     }, timeoutMs);
     img.onload = () => {
       if (!done) {
         done = true;
         clearTimeout(timer);
-        resolve(img.naturalWidth > 0);
+        resolve({ ok: img.naturalWidth > 0, width: img.naturalWidth, height: img.naturalHeight });
       }
     };
     img.onerror = () => {
       if (!done) {
         done = true;
         clearTimeout(timer);
-        resolve(false);
+        resolve({ ok: false, width: 0, height: 0 });
       }
     };
     img.src = url;
@@ -307,26 +356,102 @@ export async function resolveReliablePoster(urls) {
     flat.push(...derivePosterVariants(u));
   }
   const unique = [...new Set(flat.filter(Boolean))];
-  if (unique.length === 0) return { poster: '', colors: null, cached: false, ok: false };
+  if (unique.length === 0) return { poster: '', colors: null, cached: false, ok: false, width: 0, height: 0 };
   if (unique[0].startsWith('data:image/')) {
-    return { poster: unique[0], colors: null, cached: true, ok: true };
+    const dim = await probeWebImage(unique[0], 2000);
+    return { poster: unique[0], colors: null, cached: true, ok: true, width: dim.width, height: dim.height };
   }
 
+  const maxTry = Math.min(unique.length, 6);
+  let best = null;
+  let bestScore = -1e9;
+
   if (getNativeHttpPlugin()) {
-    for (const candidateUrl of unique) {
+    for (let i = 0; i < maxTry; i++) {
+      const candidateUrl = unique[i];
       const result = await nativeDownloadPosterBase64(candidateUrl);
       if (result && result.dataUrl) {
-        return { poster: result.dataUrl, colors: result.colors, cached: true, ok: true };
+        const w = result.width || 0;
+        const h = result.height || 0;
+        const s = scoreImageDimensions(w, h);
+        if (s > bestScore) {
+          bestScore = s;
+          best = { poster: result.dataUrl, colors: result.colors, cached: true, ok: true, width: w, height: h };
+        }
+        if (isSharpPortrait(w, h)) return best;
       }
+    }
+    if (best) return best;
+  }
+
+  for (let i = 0; i < maxTry; i++) {
+    const candidateUrl = unique[i];
+    const probe = await probeWebImage(candidateUrl, 5500);
+    if (probe.ok) {
+      const s = scoreImageDimensions(probe.width, probe.height);
+      if (s > bestScore) {
+        bestScore = s;
+        best = { poster: candidateUrl, colors: null, cached: false, ok: true, width: probe.width, height: probe.height };
+      }
+      if (isSharpPortrait(probe.width, probe.height)) return best;
     }
   }
 
-  for (const candidateUrl of unique) {
-    const ok = await testWebImageLoads(candidateUrl, 5500);
-    if (ok) return { poster: candidateUrl, colors: null, cached: false, ok: true };
-  }
+  if (best) return best;
+  return { poster: unique[0], colors: null, cached: false, ok: false, width: 0, height: 0 };
+}
 
-  return { poster: unique[0], colors: null, cached: false, ok: false };
+async function searchMaoyan(keyword, categoryHint) {
+  if (!isNativeApp()) return [];
+  const url = `https://m.maoyan.com/ajax/search?kw=${encodeURIComponent(keyword)}&cityId=1&stype=-1&limit=10`;
+  const json = await fetchJsonText(
+    url,
+    { headers: { 'User-Agent': MOBILE_UA, Referer: 'https://m.maoyan.com/', Accept: 'application/json' } },
+    6000
+  );
+
+  const list = Array.isArray(json?.movies?.list) ? json.movies.list : [];
+  return list
+    .filter((m) => m && m.nm)
+    .slice(0, 12)
+    .map((m) => {
+      const catText = String(m.cat || '').trim();
+      const typeDesc = String(m.movieTypeDesc || '').trim();
+      const tags = catText ? catText.split(/[,，/\s]+/).map((t) => t.trim()).filter(Boolean).slice(0, 4) : [];
+      const isAnim = /动画|动漫/.test(`${catText} ${typeDesc}`);
+      const isSeries =
+        /剧|综艺/.test(typeDesc) ||
+        Number(m.movieType) === 5 ||
+        Number(m.type) === 2 ||
+        /网剧|电视剧|剧集/.test(`${m.nm} ${m.movieAlias || ''} ${m.pubDesc || ''}`);
+      let cat = isSeries ? 'tv' : 'movie';
+      if (isAnim && isSeries) cat = categoryHint === 'cartoon' ? 'cartoon' : 'anime';
+      else if (categoryHint === 'tv' && isSeries) cat = 'tv';
+
+      const posterCandidates = derivePosterVariants(m.img || '');
+      const origTitle =
+        m.enm && m.enm !== m.nm
+          ? String(m.enm).trim()
+          : m.movieAlias && m.movieAlias !== m.nm
+            ? String(m.movieAlias).trim()
+            : '';
+      return {
+        source: 'maoyan',
+        sourceLabel: '猫眼',
+        sourceId: `maoyan:${m.id || m.nm}`,
+        rawId: String(m.id || ''),
+        title: String(m.nm).trim(),
+        originalTitle: origTitle,
+        category: cat,
+        poster: posterCandidates[0] || '',
+        posterCandidates,
+        year: extractYear(m.rt || m.pubDesc),
+        region: String(m.src || '').trim(),
+        totalEp: cat === 'movie' ? 1 : 0,
+        runtime: Number(m.dur) > 5 ? Number(m.dur) : cat === 'movie' ? 115 : 45,
+        tags,
+      };
+    });
 }
 
 async function searchIqiyi(keyword, categoryHint) {
@@ -377,85 +502,100 @@ async function searchIqiyi(keyword, categoryHint) {
   return out.slice(0, 10);
 }
 
-async function searchMaoyan(keyword, categoryHint) {
-  if (!isNativeApp()) return [];
-  const url = `https://m.maoyan.com/ajax/search?kw=${encodeURIComponent(keyword)}&cityId=1&stype=-1`;
-  const json = await fetchJsonText(
-    url,
-    { headers: { 'User-Agent': MOBILE_UA, Referer: 'https://m.maoyan.com/', Accept: 'application/json' } },
-    6000
-  );
+function readDoubanLocalCache(qKey) {
+  try {
+    const map = JSON.parse(localStorage.getItem(DOUBAN_CACHE_KEY) || '{}');
+    const hit = map[qKey];
+    if (hit && Array.isArray(hit.items) && Date.now() - (hit.ts || 0) < DOUBAN_CACHE_TTL_MS) return hit.items;
+  } catch {
+    // ignore
+  }
+  return null;
+}
 
-  const list = Array.isArray(json?.movies?.list) ? json.movies.list : [];
-  return list
-    .filter((m) => m && m.nm)
-    .slice(0, 10)
-    .map((m) => {
-      const catText = String(m.cat || '').trim();
-      const tags = catText ? catText.split(/[,，/\s]+/).map((t) => t.trim()).filter(Boolean).slice(0, 4) : [];
-      const isAnim = /动画|动漫/.test(catText);
-      const isSeries = Number(m.type) === 2 || /网剧|电视剧|剧集/.test(`${m.nm} ${m.pubDesc || ''}`);
-      let cat = isSeries ? 'tv' : 'movie';
-      if (isAnim && isSeries) cat = categoryHint === 'cartoon' ? 'cartoon' : 'anime';
-      else if (categoryHint === 'tv' && isSeries) cat = 'tv';
+function writeDoubanLocalCache(qKey, items) {
+  try {
+    const map = JSON.parse(localStorage.getItem(DOUBAN_CACHE_KEY) || '{}');
+    map[qKey] = { ts: Date.now(), items };
+    const keys = Object.keys(map);
+    if (keys.length > 60) {
+      keys.sort((a, b) => (map[a].ts || 0) - (map[b].ts || 0));
+      for (const k of keys.slice(0, keys.length - 60)) delete map[k];
+    }
+    localStorage.setItem(DOUBAN_CACHE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
+}
 
-      const posterCandidates = derivePosterVariants(m.img || '');
-      return {
-        source: 'maoyan',
-        sourceLabel: '猫眼',
-        sourceId: `maoyan:${m.id || m.nm}`,
-        rawId: String(m.id || ''),
-        title: String(m.nm).trim(),
-        originalTitle: m.enm && m.enm !== m.nm ? String(m.enm).trim() : '',
-        category: cat,
-        poster: posterCandidates[0] || '',
-        posterCandidates,
-        year: extractYear(m.rt || m.pubDesc),
-        region: '',
-        totalEp: cat === 'movie' ? 1 : 0,
-        runtime: Number(m.dur) > 5 ? Number(m.dur) : cat === 'movie' ? 115 : 45,
-        tags,
-      };
-    });
+function isDoubanCoolingDown() {
+  try {
+    return Date.now() < Number(localStorage.getItem(DOUBAN_COOLDOWN_KEY) || 0);
+  } catch {
+    return false;
+  }
+}
+
+function markDoubanCooldown() {
+  try {
+    localStorage.setItem(DOUBAN_COOLDOWN_KEY, String(Date.now() + DOUBAN_COOLDOWN_MS));
+  } catch {
+    // ignore
+  }
 }
 
 async function searchDouban(keyword, categoryHint) {
   if (!isNativeApp()) return [];
-  const url = `https://movie.douban.com/j/subject_suggest?q=${encodeURIComponent(keyword)}`;
-  const data = await fetchJsonText(
-    url,
-    { headers: { 'User-Agent': MOBILE_UA, Referer: 'https://movie.douban.com/', Accept: 'application/json' } },
-    5500
-  );
-  if (!Array.isArray(data)) return [];
-  return data
-    .filter((d) => d && d.id && d.title)
-    .slice(0, 10)
-    .map((d) => {
-      const epCount = parseInt(d.episode, 10) || 0;
-      let cat = epCount > 1 ? 'tv' : 'movie';
-      if (categoryHint === 'anime' || categoryHint === 'cartoon') cat = categoryHint;
-      else if (categoryHint === 'movie' && epCount <= 1) cat = 'movie';
-      else if (categoryHint === 'tv' && epCount > 0) cat = 'tv';
+  const qKey = `${categoryHint}|${keyword.toLowerCase()}`;
+  const cached = readDoubanLocalCache(qKey);
+  if (cached) return cached;
+  if (isDoubanCoolingDown()) return [];
 
-      const posterCandidates = derivePosterVariants(d.img || '');
-      return {
-        source: 'douban',
-        sourceLabel: '豆瓣',
-        sourceId: `douban:${d.id}`,
-        rawId: String(d.id),
-        title: String(d.title || '').trim(),
-        originalTitle: d.sub_title && d.sub_title !== d.title ? String(d.sub_title).trim() : '',
-        category: cat,
-        poster: posterCandidates[0] || '',
-        posterCandidates,
-        year: extractYear(d.year),
-        region: '',
-        totalEp: cat === 'movie' ? 1 : epCount,
-        runtime: cat === 'movie' ? 115 : 45,
-        tags: [],
-      };
-    });
+  const url = `https://movie.douban.com/j/subject_suggest?q=${encodeURIComponent(keyword)}`;
+  try {
+    const data = await fetchJsonText(
+      url,
+      { headers: { 'User-Agent': MOBILE_UA, Referer: 'https://movie.douban.com/', Accept: 'application/json' } },
+      5000
+    );
+    if (!Array.isArray(data) || data.length === 0) {
+      markDoubanCooldown();
+      return [];
+    }
+    const parsed = data
+      .filter((d) => d && d.id && d.title)
+      .slice(0, 10)
+      .map((d) => {
+        const epCount = parseInt(d.episode, 10) || 0;
+        let cat = epCount > 1 ? 'tv' : 'movie';
+        if (categoryHint === 'anime' || categoryHint === 'cartoon') cat = categoryHint;
+        else if (categoryHint === 'movie' && epCount <= 1) cat = 'movie';
+        else if (categoryHint === 'tv' && epCount > 0) cat = 'tv';
+
+        const posterCandidates = derivePosterVariants(d.img || '');
+        return {
+          source: 'douban',
+          sourceLabel: '豆瓣',
+          sourceId: `douban:${d.id}`,
+          rawId: String(d.id),
+          title: String(d.title || '').trim(),
+          originalTitle: d.sub_title && d.sub_title !== d.title ? String(d.sub_title).trim() : '',
+          category: cat,
+          poster: posterCandidates[0] || '',
+          posterCandidates,
+          year: extractYear(d.year),
+          region: '',
+          totalEp: cat === 'movie' ? 1 : epCount,
+          runtime: cat === 'movie' ? 115 : 45,
+          tags: [],
+        };
+      });
+    if (parsed.length > 0) writeDoubanLocalCache(qKey, parsed);
+    return parsed;
+  } catch (err) {
+    if (err?.status === 403 || err?.status === 429) markDoubanCooldown();
+    throw err;
+  }
 }
 
 async function queryItunesCountry(keyword, country, media, entity) {
@@ -502,8 +642,7 @@ async function searchItunes(keyword, categoryHint) {
     if (categoryHint === 'movie') cat = 'movie';
 
     const rawArt = String(r.artworkUrl100 || r.artworkUrl60 || '');
-    const hdPoster = rawArt ? toHttpsUrl(rawArt.replace(/\d+x\d+bb\./i, '600x900bb.')) : '';
-    const posterCandidates = [...new Set([hdPoster, toHttpsUrl(rawArt)].filter(Boolean))];
+    const posterCandidates = derivePosterVariants(rawArt);
     const mins = r.trackTimeMillis ? Math.round(Number(r.trackTimeMillis) / 60000) : 0;
 
     out.push({
@@ -652,7 +791,7 @@ async function searchTvMaze(keyword, categoryHint) {
 
 const searchCache = new Map();
 
-function runChineseAwareParallel(namedProviders, expectChinese, graceMs = 2200, maxMs = 7500) {
+function runChineseAwareParallel(namedProviders, expectChinese, graceMs = 2400, maxMs = 7800) {
   return new Promise((resolve) => {
     const collected = new Array(namedProviders.length).fill(null);
     const rateLimited = [];
@@ -700,6 +839,105 @@ function runChineseAwareParallel(namedProviders, expectChinese, graceMs = 2200, 
   });
 }
 
+function sourceBaseRank(src) {
+  switch (src) {
+    case 'maoyan':
+      return 34;
+    case 'douban':
+      return 30;
+    case 'bangumi':
+      return 24;
+    case 'itunes':
+      return 22;
+    case 'iqiyi':
+      return 20;
+    default:
+      return 10;
+  }
+}
+
+function mergeAndDeduplicateCandidates(rawItems, keyword, categoryHint, queryHasChinese) {
+  const qLower = keyword.toLowerCase();
+  const scoreItem = (item) => {
+    let s = sourceBaseRank(item.source);
+    const tLower = (item.title || '').toLowerCase();
+    if (tLower === qLower) s += 120;
+    else if (tLower.startsWith(qLower)) s += 85;
+    else if (tLower.includes(qLower)) s += 65;
+    if (queryHasChinese && /[\u4e00-\u9fa5]/.test(item.title || '')) s += 45;
+    if (item.poster) s += 24;
+    if (item.year) s += 8;
+    if (categoryHint !== 'all' && item.category === categoryHint) s += 22;
+    return s;
+  };
+
+  const byId = new Set();
+  const unique = [];
+  for (const item of rawItems) {
+    if (!item || !item.title) continue;
+    const key = `${item.source}:${item.sourceId}`;
+    if (byId.has(key)) continue;
+    byId.add(key);
+    unique.push({ ...item, _score: scoreItem(item) });
+  }
+  unique.sort((a, b) => b._score - a._score);
+
+  const fused = [];
+  for (const cand of unique) {
+    const tKey = normalizeTitleKey(cand.title);
+    const isMovieKind = cand.category === 'movie';
+    const yCand = parseInt(cand.year, 10) || 0;
+
+    const match = tKey
+      ? fused.find((existing) => {
+          if (normalizeTitleKey(existing.title) !== tKey) return false;
+          if ((existing.category === 'movie') !== isMovieKind) return false;
+          const yEx = parseInt(existing.year, 10) || 0;
+          if (yCand && yEx && Math.abs(yCand - yEx) > 1) return false;
+          return true;
+        })
+      : null;
+
+    if (!match) {
+      const sortedPosters = [...new Set(cand.posterCandidates || (cand.poster ? [cand.poster] : []))].sort(
+        (a, b) => getPosterSourcePriority(b) - getPosterSourcePriority(a)
+      );
+      fused.push({
+        ...cand,
+        poster: sortedPosters[0] || cand.poster || '',
+        posterCandidates: sortedPosters,
+        _sources: [cand.sourceLabel],
+      });
+    } else {
+      if (!match.year && cand.year) match.year = cand.year;
+      if (!match.originalTitle && cand.originalTitle) match.originalTitle = cand.originalTitle;
+      if (!match.region && cand.region) match.region = cand.region;
+      if ((!match.totalEp || match.totalEp <= 0) && cand.totalEp > 0) match.totalEp = cand.totalEp;
+      if ((!match.tags || match.tags.length === 0) && cand.tags?.length) match.tags = cand.tags;
+      if (cand.runtime && cand.runtime !== 115 && cand.runtime !== 45 && (match.runtime === 115 || match.runtime === 45)) {
+        match.runtime = cand.runtime;
+      }
+      const allPosters = [
+        ...(match.posterCandidates || []),
+        ...(cand.posterCandidates || []),
+        ...(cand.poster ? [cand.poster] : []),
+      ];
+      match.posterCandidates = [...new Set(allPosters.filter(Boolean))].sort(
+        (a, b) => getPosterSourcePriority(b) - getPosterSourcePriority(a)
+      );
+      match.poster = match.posterCandidates[0] || match.poster;
+      if (!match._sources.includes(cand.sourceLabel)) {
+        match._sources.push(cand.sourceLabel);
+        match.sourceLabel = match._sources.slice(0, 2).join(' · ');
+      }
+      match._score += 12;
+    }
+  }
+
+  fused.sort((a, b) => b._score - a._score);
+  return fused;
+}
+
 export async function searchShowsOnline(keyword, { categoryHint = 'all' } = {}) {
   const q = String(keyword || '').trim();
   if (!q) return [];
@@ -709,8 +947,8 @@ export async function searchShowsOnline(keyword, { categoryHint = 'all' } = {}) 
 
   const providers = [];
   if (isNativeApp()) {
-    providers.push({ label: '爱奇艺', promise: searchIqiyi(q, categoryHint) });
     providers.push({ label: '猫眼', promise: searchMaoyan(q, categoryHint) });
+    providers.push({ label: '爱奇艺', promise: searchIqiyi(q, categoryHint) });
     providers.push({ label: '豆瓣', promise: searchDouban(q, categoryHint) });
   }
   providers.push({ label: 'Bangumi', promise: searchBangumiCombined(q, categoryHint) });
@@ -721,44 +959,18 @@ export async function searchShowsOnline(keyword, { categoryHint = 'all' } = {}) 
   const { merged: results, rateLimited, timedOut } = await runChineseAwareParallel(
     providers,
     queryHasChinese,
-    2200,
-    7500
+    2400,
+    7800
   );
 
-  const seen = new Set();
-  const deduped = results.filter((item) => {
-    if (!item || !item.title) return false;
-    const dedupKey = `${item.source}:${item.sourceId}`;
-    if (seen.has(dedupKey)) return false;
-    seen.add(dedupKey);
-    return true;
-  });
+  const fused = mergeAndDeduplicateCandidates(results, q, categoryHint, queryHasChinese);
+  fused._meta = { rateLimited, timedOut };
 
-  const qLower = q.toLowerCase();
-  const scoreItem = (item) => {
-    let s = 0;
-    const tLower = item.title.toLowerCase();
-    if (tLower === qLower) s += 110;
-    else if (tLower.includes(qLower)) s += 65;
-    if (queryHasChinese && /[\u4e00-\u9fa5]/.test(item.title)) s += 45;
-    if (item.source === 'maoyan') s += 28;
-    if (item.source === 'iqiyi') s += 26;
-    if (item.source === 'douban') s += 26;
-    if (item.source === 'bangumi') s += 22;
-    if (item.source === 'itunes') s += 18;
-    if (item.poster) s += 20;
-    if (categoryHint !== 'all' && item.category === categoryHint) s += 18;
-    return s;
-  };
-
-  deduped.sort((a, b) => scoreItem(b) - scoreItem(a));
-  deduped._meta = { rateLimited, timedOut };
-
-  if (deduped.length > 0) {
+  if (fused.length > 0) {
     if (searchCache.size >= 80) searchCache.delete(searchCache.keys().next().value);
-    searchCache.set(cacheKey, deduped);
+    searchCache.set(cacheKey, fused);
   }
-  return deduped;
+  return fused;
 }
 
 export async function enrichSearchResult(candidate) {
@@ -768,7 +980,7 @@ export async function enrichSearchResult(candidate) {
     posterCandidates: [...(candidate.posterCandidates || (candidate.poster ? [candidate.poster] : []))],
   };
 
-  if (candidate.source === 'douban' && isNativeApp() && candidate.rawId) {
+  if (candidate.source === 'douban' && isNativeApp() && candidate.rawId && !isDoubanCoolingDown()) {
     try {
       const abs = await fetchJsonText(
         `https://movie.douban.com/j/subject_abstract?subject_id=${candidate.rawId}`,
@@ -800,8 +1012,10 @@ export async function enrichSearchResult(candidate) {
       const tags = Array.isArray(s.tags)
         ? s.tags.slice(0, 5).map((t) => t.name).filter(Boolean)
         : out.tags;
-      const extraPosters = [s.images?.large, s.images?.common, s.images?.medium].map(toHttpsUrl).filter(Boolean);
-      out.posterCandidates = [...new Set([...extraPosters, ...out.posterCandidates])];
+      const extraPosters = [s.images?.large, s.images?.common].map(toHttpsUrl).filter(Boolean);
+      out.posterCandidates = [...new Set([...out.posterCandidates, ...extraPosters])].sort(
+        (a, b) => getPosterSourcePriority(b) - getPosterSourcePriority(a)
+      );
       out.poster = out.posterCandidates[0] || out.poster;
       if (region) out.region = region;
       if (mins) out.runtime = mins;
@@ -812,7 +1026,42 @@ export async function enrichSearchResult(candidate) {
     } catch {
       // ignore
     }
+    return out;
   }
 
   return out;
+}
+
+export async function searchHdPostersForWork(title, { categoryHint = 'all', year = '' } = {}) {
+  const q = String(title || '').trim();
+  if (!q) return [];
+  const results = await searchShowsOnline(q, { categoryHint });
+  const targetKey = normalizeTitleKey(q);
+  const yNum = parseInt(year, 10) || 0;
+
+  const matched = results.filter((r) => {
+    const rk = normalizeTitleKey(r.title);
+    const titleClose = rk === targetKey || rk.includes(targetKey) || targetKey.includes(rk);
+    const ry = parseInt(r.year, 10) || 0;
+    const yearClose = !yNum || !ry || Math.abs(yNum - ry) <= 1;
+    return titleClose && yearClose;
+  });
+  const pool = matched.length > 0 ? matched.slice(0, 5) : results.slice(0, 5);
+
+  const urls = [];
+  for (const r of pool) {
+    urls.push(...(r.posterCandidates || (r.poster ? [r.poster] : [])));
+  }
+
+  const seen = new Set();
+  const clean = [];
+  for (const u of urls) {
+    const httpsU = toHttpsUrl(u);
+    if (!httpsU || seen.has(httpsU)) continue;
+    if (/doubanio\.com.*s_ratio_poster/i.test(httpsU)) continue;
+    seen.add(httpsU);
+    clean.push(httpsU);
+  }
+  clean.sort((a, b) => getPosterSourcePriority(b) - getPosterSourcePriority(a));
+  return clean.slice(0, 12);
 }

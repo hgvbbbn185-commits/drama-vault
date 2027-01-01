@@ -360,16 +360,19 @@ export function extractDominantColorsFromImage(img) {
   }
 }
 
-export function compressDataUrlImage(rawDataUrl, maxWidth = 420, maxHeight = 630, quality = 0.8) {
+export function compressDataUrlImage(rawDataUrl, maxWidth = 720, maxHeight = 1080, quality = 0.88) {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onerror = () => reject(new Error('无法解析该图片格式'));
     img.onload = () => {
-      if (!img.naturalWidth || !img.naturalHeight) {
+      const naturalWidth = img.naturalWidth || 0;
+      const naturalHeight = img.naturalHeight || 0;
+      if (!naturalWidth || !naturalHeight) {
         reject(new Error('图片内容为空'));
         return;
       }
-      let { width, height } = img;
+      let width = naturalWidth;
+      let height = naturalHeight;
       const scale = Math.min(1, maxWidth / width, maxHeight / height);
       width = Math.max(1, Math.round(width * scale));
       height = Math.max(1, Math.round(height * scale));
@@ -378,6 +381,8 @@ export function compressDataUrlImage(rawDataUrl, maxWidth = 420, maxHeight = 630
       canvas.width = width;
       canvas.height = height;
       const ctx = canvas.getContext('2d');
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
       ctx.fillStyle = '#141720';
       ctx.fillRect(0, 0, width, height);
       ctx.drawImage(img, 0, 0, width, height);
@@ -385,7 +390,7 @@ export function compressDataUrlImage(rawDataUrl, maxWidth = 420, maxHeight = 630
       const colors = extractDominantColorsFromImage(img);
       try {
         const dataUrl = canvas.toDataURL('image/jpeg', quality);
-        resolve({ dataUrl, colors });
+        resolve({ dataUrl, colors, width, height, naturalWidth, naturalHeight });
       } catch {
         reject(new Error('图片压缩失败'));
       }
@@ -394,7 +399,7 @@ export function compressDataUrlImage(rawDataUrl, maxWidth = 420, maxHeight = 630
   });
 }
 
-export function compressImageFile(file, maxWidth = 440, maxHeight = 660, quality = 0.8) {
+export function compressImageFile(file, maxWidth = 720, maxHeight = 1080, quality = 0.88) {
   return new Promise((resolve, reject) => {
     if (!file || !file.type.startsWith('image/')) {
       reject(new Error('请选择有效的图片文件'));

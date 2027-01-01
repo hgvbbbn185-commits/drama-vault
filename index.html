@@ -13,7 +13,7 @@
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
   <link rel="apple-touch-icon" href="./icons/icon-192.png">
-  <link rel="stylesheet" href="./styles.css?v=301">
+  <link rel="stylesheet" href="./styles.css?v=310">
 </head>
 <body data-tab-bg="library">
   <!-- Dreamy Ambient Liquid-Glass Mesh Backdrop -->
@@ -325,17 +325,36 @@
         </div>
 
         <div class="glass-card">
-          <h3>🌐 电影与剧集搜索源增强（可选）</h3>
+          <div class="card-head-flex">
+            <h3>🌐 TMDB 超清中文影视库（官方免费）</h3>
+            <span class="glass-tag" id="tmdb-status-badge">未配置</span>
+          </div>
           <p class="muted-note">
-            内置 <strong>爱奇艺 / 猫眼 / Bangumi / Apple 影视 / 豆瓣</strong> 多引擎中文免配置直连检索。如需额外叠加 TMDB 全球院线片库，可填免费 TMDB API Key（仅存本机）。
+            已内置 <strong>猫眼 / 爱奇艺 / Bangumi / Apple 影视 / 豆瓣</strong> 多源融合检索。填入免费的 <strong>TMDB API Key</strong> 后将解锁官方 <strong>780×1170 无水印高清多海报</strong>与全品类中文片库（国产、欧美剧、日韩剧、动漫全覆盖，不限流，仅存本机）。
           </p>
           <div class="form-stack">
             <label class="field">
-              <span>TMDB API Key / Read Access Token</span>
-              <input type="password" id="tmdb-key-input" placeholder="留空则默认使用 Bangumi" autocomplete="off">
+              <span>TMDB API Key 或 Read Access Token</span>
+              <div class="inline-input-btn">
+                <input type="password" id="tmdb-key-input" placeholder="粘贴 32 位 API Key 或 eyJ... Token" autocomplete="off">
+                <button type="button" id="btn-toggle-tmdb" class="btn-glass-soft compact">显示</button>
+              </div>
             </label>
-            <button type="button" id="btn-save-tmdb" class="btn-glass-soft">保存 TMDB 配置</button>
+            <div class="btn-row">
+              <button type="button" id="btn-save-tmdb" class="btn-glass-primary">保存并测试连接</button>
+              <button type="button" id="btn-clear-tmdb" class="btn-glass-soft">清空</button>
+            </div>
+            <div class="sync-ts" id="tmdb-status-text">未配置时默认使用国内多源并行检索</div>
           </div>
+
+          <details class="guide-box">
+            <summary>3 步免费领取永久 TMDB API Key（0 费用）</summary>
+            <ol>
+              <li>打开 <a href="https://www.themoviedb.org/signup" target="_blank" rel="noopener noreferrer">TMDB 官网注册免费账号</a> 并完成邮箱验证。</li>
+              <li>登录后点右上角头像 → <strong>Settings（设置）</strong> → 左侧 <strong>API</strong> → 点击 <strong>Create</strong> → 选 <strong>Developer（个人开发者）</strong> → 同意条款，应用名填 <code>DramaVault</code>、用途填个人观影记录即可自动秒过。</li>
+              <li>复制页面生成的 <strong>API Key</strong>（或 <strong>API Read Access Token</strong>）粘贴到上方点「保存并测试连接」。</li>
+            </ol>
+          </details>
         </div>
 
         <div class="glass-card">
@@ -517,12 +536,21 @@
                 <input type="text" inputmode="url" id="f-poster" placeholder="搜索自动缓存，或粘贴图片 URL">
               </label>
               <div id="poster-load-status" class="poster-status-hint hidden"></div>
-              <div class="btn-row">
+              <div class="btn-row wrap-btns">
+                <button type="button" id="btn-pick-hd-poster" class="btn-glass-soft compact">🔄 换高清海报</button>
                 <button type="button" id="btn-upload-poster" class="btn-glass-soft compact">📷 相册选图</button>
                 <button type="button" id="btn-clear-poster" class="btn-glass-soft compact">清空</button>
               </div>
               <input type="file" id="poster-file-input" accept="image/*" class="hidden">
             </div>
+          </div>
+
+          <div id="poster-gallery-wrap" class="poster-gallery-wrap hidden">
+            <div class="poster-gallery-head">
+              <span id="poster-gallery-title">点击切换高清竖版海报</span>
+              <button type="button" id="btn-close-poster-gallery" class="text-link">收起</button>
+            </div>
+            <div id="poster-gallery-strip" class="poster-gallery-strip"></div>
           </div>
 
           <label class="field">
@@ -783,6 +811,6 @@
   <!-- Toast -->
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script type="module" src="./app.js?v=301"></script>
+  <script type="module" src="./app.js?v=310"></script>
 </body>
 </html>

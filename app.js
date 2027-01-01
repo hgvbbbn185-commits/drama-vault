@@ -13,25 +13,28 @@ import {
   saveDataset,
   saveGitHubConfig,
   savePrefs,
-} from './storage.js?v=301';
+} from './storage.js?v=310';
 import {
   isGitHubConfigured,
   mergeDatasets,
   syncWithGitHub,
   verifyRepository,
-} from './sync.js?v=301';
+} from './sync.js?v=310';
 import {
   enrichSearchResult,
+  getPosterSourceLabel,
   resolveReliablePoster,
+  searchHdPostersForWork,
   searchShowsOnline,
-} from './search.js?v=301';
+  testTmdbConnection,
+} from './search.js?v=310';
 import {
   buildSpectrumModel,
   exportMovieTicketPng,
   exportNativeOrWebFile,
   exportSpectrumWallPng,
   generateBarcodeSvg,
-} from './canvas.js?v=301';
+} from './canvas.js?v=310';
 
 const CAT_LABELS = {
   movie: '电影',
@@ -82,6 +85,8 @@ const state = {
   selectedWorkId: null,
   editingPlaylistId: null,
   onlineResults: [],
+  posterCandidates: [],
+  activePosterCandidateUrl: '',
   syncState: 'idle',
   confirmResolve: null,
   toastTimer: null,
@@ -1270,6 +1275,31 @@ function updateEditorPosterPreview(url) {
   }
 }
 
+function renderPosterGallery(urls = [], selectedUrl = '') {
+  const wrap = $('poster-gallery-wrap');
+  const strip = $('poster-gallery-strip');
+  const titleEl = $('poster-gallery-title');
+  const clean = [...new Set((urls || []).filter((u) => isSafeImg(u) && !u.startsWith('data:')))];
+  state.posterCandidates = clean;
+  if (clean.length === 0) {
+    wrap.classList.add('hidden');
+    strip.innerHTML = '';
+    return;
+  }
+  titleEl.textContent = `发现 ${clean.length} 张候选海报，点击切换高清版本`;
+  strip.innerHTML = clean
+    .map(
+      (u, idx) => `
+      <button type="button" class="poster-gallery-item ${u === selectedUrl ? 'active' : ''}" data-pick-poster-i="${idx}" title="${esc(getPosterSourceLabel(u))}">
+        <img src="${esc(u)}" alt="" referrerpolicy="no-referrer">
+        <span class="poster-gallery-badge">${esc(getPosterSourceLabel(u))}</span>
+      </button>
+    `
+    )
+    .join('');
+  wrap.classList.remove('hidden');
+}
+
 async function resolveAndCacheEditorPoster(candidates) {
   const seq = ++posterVerifySeq;
   const list = (Array.isArray(candidates) ? candidates : [candidates]).filter(Boolean);
@@ -1279,7 +1309,7 @@ async function resolveAndCacheEditorPoster(candidates) {
   }
   $('f-poster').value = list[0];
   updateEditorPosterPreview(list[0]);
-  setPosterStatus('⏳ 正在加载并缓存高清海报…');
+  setPosterStatus('⏳ 正在拉取并缓存高清海报…');
   const res = await resolveReliablePoster(list);
   if (seq !== posterVerifySeq) return; // superseded by newer selection
 
@@ -1290,14 +1320,55 @@ async function resolveAndCacheEditorPoster(candidates) {
       $('f-accent').value = res.colors[1];
     }
     updateEditorPosterPreview(res.poster);
-    setPosterStatus(
-      res.cached ? '✓ 海报已缓存至本机（离线也能稳定显示）' : '✓ 海报验证可正常加载',
-      'ok'
-    );
+    const dimTag = res.width && res.height ? `${res.width}×${res.height} ` : '';
+    const isLowRes = res.width > 0 && res.width < 340;
+    if (isLowRes) {
+      setPosterStatus(
+        `⚠️ 当前海报偏小（${dimTag.trim()}），建议点「换高清海报」或「相册选图」`,
+        'warn'
+      );
+    } else {
+      setPosterStatus(
+        res.cached ? `✓ ${dimTag}高清海报已缓存至本机` : `✓ ${dimTag}海报验证可正常加载`,
+        'ok'
+      );
+    }
   } else {
     $('f-poster').value = list[0];
     updateEditorPosterPreview(list[0]);
-    setPosterStatus('⚠️ 该海报源当前无法访问，建议换一条结果或点「相册选图」', 'warn');
+    setPosterStatus('⚠️ 该海报源当前无法访问，建议点「换高清海报」或「相册选图」', 'warn');
+  }
+}
+
+async function handleFindHdPosters() {
+  const kw = ($('f-title').value || $('online-search-input').value || '').trim();
+  if (!kw) {
+    showToast('请先输入片名或剧名');
+    return;
+  }
+  const btn = $('btn-pick-hd-poster');
+  const prevText = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = '⏳ 搜图中…';
+  setPosterStatus('⏳ 正在跨库检索高清竖版海报…');
+  try {
+    const urls = await searchHdPostersForWork(kw, {
+      categoryHint: $('f-category').value,
+      tmdbKey: state.prefs.tmdbKey,
+      year: $('f-year').value.trim(),
+    });
+    if (urls.length === 0) {
+      setPosterStatus('未找到更多在线海报，可缩短片名或点「相册选图」', 'warn');
+      showToast('暂未搜到更多候选海报');
+      return;
+    }
+    renderPosterGallery(urls, state.activePosterCandidateUrl);
+    setPosterStatus(`✓ 找到 ${urls.length} 张候选海报，点下方缩略图即可高清替换`, 'ok');
+  } catch {
+    setPosterStatus('搜图超时，请稍后重试或点「相册选图」', 'warn');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = prevText;
   }
 }
 
@@ -1321,6 +1392,10 @@ function openEditorModal(item = null, presetCategory = null) {
   $('online-search-results').classList.add('hidden');
   $('online-search-status').classList.add('hidden');
   state.onlineResults = [];
+  state.posterCandidates = [];
+  state.activePosterCandidateUrl = '';
+  $('poster-gallery-wrap').classList.add('hidden');
+  $('poster-gallery-strip').innerHTML = '';
 
   const cat = item
     ? item.category
@@ -1569,8 +1644,14 @@ async function applyOnlineCandidate(idx) {
 
   $('online-search-results').classList.add('hidden');
   const candidates = full.posterCandidates?.length ? full.posterCandidates : full.poster ? [full.poster] : [];
+  state.activePosterCandidateUrl = candidates[0] || '';
+  if (candidates.length >= 2) renderPosterGallery(candidates, state.activePosterCandidateUrl);
+  else $('poster-gallery-wrap').classList.add('hidden');
   await resolveAndCacheEditorPoster(candidates);
-  $('online-search-status').textContent = `已自动填入《${full.title}》，可直接打分保存。`;
+  $('online-search-status').textContent =
+    candidates.length >= 2
+      ? `已自动填入《${full.title}》，下方共 ${candidates.length} 张高清海报可切换。`
+      : `已自动填入《${full.title}》，可直接打分保存。`;
   showToast(`已填充《${full.title}》`);
 }
 
@@ -1644,6 +1725,21 @@ function renderCompanionsManageModal() {
 }
 
 // ==================== SETTINGS & BACKUP ====================
+function updateTmdbBadge() {
+  const hasKey = Boolean(state.prefs.tmdbKey);
+  const badge = $('tmdb-status-badge');
+  if (badge) {
+    badge.textContent = hasKey ? '已启用' : '未配置';
+    badge.className = hasKey ? 'glass-tag connected' : 'glass-tag';
+  }
+  const statusEl = $('tmdb-status-text');
+  if (statusEl && !statusEl.dataset.tested) {
+    statusEl.textContent = hasKey
+      ? '已保存 TMDB Key，搜片时将优先提供官方高清中文片库与多海报'
+      : '未配置时默认使用国内多源并行检索';
+  }
+}
+
 function hydrateSettings() {
   $('gh-owner').value = state.ghConfig.owner;
   $('gh-repo').value = state.ghConfig.repo;
@@ -1651,6 +1747,7 @@ function hydrateSettings() {
   $('gh-token').value = state.ghConfig.token;
   $('gh-autosync').checked = state.ghConfig.autoSync;
   $('tmdb-key-input').value = state.prefs.tmdbKey;
+  updateTmdbBadge();
   updateSyncUI();
 }
 
@@ -2013,6 +2110,19 @@ function bindEvents() {
       posterInputTimer = setTimeout(() => resolveAndCacheEditorPoster([val]), 700);
     }
   });
+  $('btn-pick-hd-poster').addEventListener('click', handleFindHdPosters);
+  $('btn-close-poster-gallery').addEventListener('click', () => $('poster-gallery-wrap').classList.add('hidden'));
+  $('poster-gallery-strip').addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-pick-poster-i]');
+    if (!btn) return;
+    const url = state.posterCandidates[Number(btn.dataset.pickPosterI)];
+    if (!url) return;
+    state.activePosterCandidateUrl = url;
+    $('poster-gallery-strip')
+      .querySelectorAll('.poster-gallery-item')
+      .forEach((el) => el.classList.toggle('active', el === btn));
+    await resolveAndCacheEditorPoster([url]);
+  });
   $('btn-clear-poster').addEventListener('click', () => {
     posterVerifySeq++;
     $('f-poster').value = '';
@@ -2025,7 +2135,7 @@ function bindEvents() {
     e.target.value = '';
     if (!file) return;
     try {
-      const { dataUrl, colors } = await compressImageFile(file, 440, 660, 0.8);
+      const { dataUrl, colors, width, height } = await compressImageFile(file, 720, 1080, 0.88);
       posterVerifySeq++;
       $('f-poster').value = dataUrl;
       if (colors) {
@@ -2033,8 +2143,8 @@ function bindEvents() {
         $('f-accent').value = colors[1];
       }
       updateEditorPosterPreview(dataUrl);
-      setPosterStatus('✓ 本地海报已压缩载入（离线稳定显示）', 'ok');
-      showToast('已载入海报并自动提取光谱配色');
+      setPosterStatus(`✓ ${width}×${height} 本地高清海报已载入（离线稳定显示）`, 'ok');
+      showToast('已载入高清海报并提取光谱配色');
     } catch (err) {
       showToast(err.message || '图片处理失败');
     }
@@ -2172,9 +2282,45 @@ function bindEvents() {
     showToast('已清除本机 Token');
   });
 
-  $('btn-save-tmdb').addEventListener('click', () => {
-    state.prefs = savePrefs({ tmdbKey: $('tmdb-key-input').value.trim() });
-    showToast(state.prefs.tmdbKey ? '已保存 TMDB 搜索增强' : '已清空 TMDB Key');
+  $('btn-toggle-tmdb').addEventListener('click', () => {
+    const inp = $('tmdb-key-input');
+    const isPwd = inp.type === 'password';
+    inp.type = isPwd ? 'text' : 'password';
+    $('btn-toggle-tmdb').textContent = isPwd ? '隐藏' : '显示';
+  });
+
+  $('btn-clear-tmdb').addEventListener('click', () => {
+    $('tmdb-key-input').value = '';
+    state.prefs = savePrefs({ tmdbKey: '' });
+    delete $('tmdb-status-text').dataset.tested;
+    updateTmdbBadge();
+    showToast('已清空 TMDB Key');
+  });
+
+  $('btn-save-tmdb').addEventListener('click', async () => {
+    const key = $('tmdb-key-input').value.trim();
+    state.prefs = savePrefs({ tmdbKey: key });
+    updateTmdbBadge();
+    if (!key) {
+      delete $('tmdb-status-text').dataset.tested;
+      updateTmdbBadge();
+      showToast('已清空 TMDB Key');
+      return;
+    }
+    const btn = $('btn-save-tmdb');
+    const statusEl = $('tmdb-status-text');
+    btn.disabled = true;
+    btn.textContent = '测试连接中…';
+    statusEl.textContent = '正在测试 TMDB 中文高清库连通性…';
+    try {
+      const res = await testTmdbConnection(key);
+      statusEl.dataset.tested = '1';
+      statusEl.textContent = res.message;
+      showToast(res.ok ? 'TMDB 高清中文库已就绪' : '已保存 TMDB 配置', '', null, 3600);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '保存并测试连接';
+    }
   });
 
   const loadSamples = async () => {

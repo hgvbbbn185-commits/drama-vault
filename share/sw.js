@@ -1,4 +1,4 @@
-const CACHE_NAME = 'drama-vault-share-v3';
+const CACHE_NAME = 'drama-vault-share-v4';
 const APP_SHELL = [
   './',
   './index.html',

@@ -424,12 +424,21 @@
                 <input type="text" inputmode="url" id="f-poster" placeholder="搜索自动缓存，或粘贴图片 URL">
               </label>
               <div id="poster-load-status" class="poster-status-hint hidden"></div>
-              <div class="btn-row">
+              <div class="btn-row wrap-btns">
+                <button type="button" id="btn-pick-hd-poster" class="btn-glass-soft compact">🔄 换高清海报</button>
                 <button type="button" id="btn-upload-poster" class="btn-glass-soft compact">📷 相册选图</button>
                 <button type="button" id="btn-clear-poster" class="btn-glass-soft compact">清空</button>
               </div>
               <input type="file" id="poster-file-input" accept="image/*" class="hidden">
             </div>
+          </div>
+
+          <div id="poster-gallery-wrap" class="poster-gallery-wrap hidden">
+            <div class="poster-gallery-head">
+              <span id="poster-gallery-title">点击切换高清竖版海报</span>
+              <button type="button" id="btn-close-poster-gallery" class="text-link">收起</button>
+            </div>
+            <div id="poster-gallery-strip" class="poster-gallery-strip"></div>
           </div>
 
           <label class="field">
