@@ -13,13 +13,13 @@ import {
   saveDataset,
   saveGitHubConfig,
   savePrefs,
-} from './storage.js?v=310';
+} from './storage.js?v=320';
 import {
   isGitHubConfigured,
   mergeDatasets,
   syncWithGitHub,
   verifyRepository,
-} from './sync.js?v=310';
+} from './sync.js?v=320';
 import {
   enrichSearchResult,
   getPosterSourceLabel,
@@ -27,14 +27,16 @@ import {
   searchHdPostersForWork,
   searchShowsOnline,
   testTmdbConnection,
-} from './search.js?v=310';
+} from './search.js?v=320';
 import {
   buildSpectrumModel,
   exportMovieTicketPng,
   exportNativeOrWebFile,
   exportSpectrumWallPng,
+  formatCinemaTicketNo,
   generateBarcodeSvg,
-} from './canvas.js?v=310';
+} from './canvas.js?v=320';
+import { getDailyRecommendations } from './daily.js?v=320';
 
 const CAT_LABELS = {
   movie: '电影',
@@ -65,9 +67,17 @@ const state = {
   libSub: 'watched', // 'watching' | 'watched' | 'wish' | 'playlists'
   ticketSub: 'wallet', // 'wallet' | 'physical'
   statsSub: 'overview', // 'overview' | 'ledger'
-  statsScope: 'ALL', // 'ALL' | '电影' | '剧集'
+  statsScope: '全部', // '全部' | '电影' | '剧集'
   spectrumMode: 'flow', // 'flow' | 'barcode' | 'palette'
   spectrumSelectedId: null,
+
+  dailyPool: [],
+  dailyDateKey: '',
+  dailyIndex: 0,
+  dailyFilter: 'all', // 'all' | 'movie' | 'series'
+  dailyCollapsed: false,
+  dailyPlotExpanded: false,
+  dailyLoading: false,
 
   searchOpen: false,
   searchQuery: '',
@@ -296,11 +306,11 @@ function triggerSync(reason = 'Sync', { silent = false } = {}) {
   return syncChain;
 }
 
-async function persistAndSync(reason) {
+async function persistAndSync(reason, { skipDetailRerender = false } = {}) {
   state.dataset.updatedAt = new Date().toISOString();
   state.dataset = await saveDataset(state.dataset);
   renderCurrentTab();
-  if (state.selectedWorkId && !$('detail-modal').classList.contains('hidden')) {
+  if (!skipDetailRerender && state.selectedWorkId && !$('detail-modal').classList.contains('hidden')) {
     const item = state.dataset.items.find((x) => x.id === state.selectedWorkId);
     if (item) renderDetailModal(item);
   }
@@ -330,19 +340,23 @@ function switchTab(tab) {
   $('view-stats').classList.toggle('hidden', tab !== 'stats');
   $('view-settings').classList.toggle('hidden', tab !== 'settings');
 
-  // Update contextual header extra icon
+  // Update contextual header extra icon & accessible label
   const extraBtn = $('btn-header-extra');
   if (tab === 'tickets') {
     extraBtn.title = '上传实体票';
+    extraBtn.setAttribute('aria-label', '上传实体票');
     extraBtn.innerHTML = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h3l2-2h6l2 2h3a1.5 1.5 0 0 1 1.5 1.5v10A1.5 1.5 0 0 1 20 20H4a1.5 1.5 0 0 1-1.5-1.5v-10A1.5 1.5 0 0 1 4 7z"/><circle cx="12" cy="13.5" r="3.2"/></svg>`;
   } else if (tab === 'stats') {
     extraBtn.title = '管理常一起看的人';
+    extraBtn.setAttribute('aria-label', '管理常一起看的人');
     extraBtn.innerHTML = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>`;
   } else if (tab === 'settings') {
     extraBtn.title = '立即同步私有库';
+    extraBtn.setAttribute('aria-label', '立即同步私有库');
     extraBtn.innerHTML = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 1-15.4 6.4L3 16"/><path d="M3 12a9 9 0 0 1 15.4-6.4L21 8"/><polyline points="3 21 3 16 8 16"/><polyline points="21 3 21 8 16 8"/></svg>`;
   } else {
     extraBtn.title = '新建片单';
+    extraBtn.setAttribute('aria-label', '新建片单');
     extraBtn.innerHTML = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="2.2"/><circle cx="6" cy="17" r="2.2"/><circle cx="18" cy="17" r="2.2"/><line x1="10.9" y1="6.9" x2="7.1" y2="15.1"/><line x1="13.1" y1="6.9" x2="16.9" y2="15.1"/><line x1="8.2" y1="17" x2="15.8" y2="17"/></svg>`;
   }
 
@@ -499,23 +513,219 @@ function updateFilterBarLabels() {
   }
 }
 
+// ==================== DAILY AUTHORITATIVE RECOMMENDATION ====================
+function getFilteredDailyList() {
+  if (state.dailyFilter === 'movie') return state.dailyPool.filter((x) => x.category === 'movie');
+  if (state.dailyFilter === 'series') return state.dailyPool.filter((x) => x.category !== 'movie');
+  return state.dailyPool;
+}
+
+async function loadDailyRecommendations({ forceRefresh = false } = {}) {
+  state.dailyLoading = true;
+  renderDailyRecCard();
+  try {
+    const existingTitles = state.dataset.items.map((x) => x.title);
+    const res = await getDailyRecommendations({
+      tmdbKey: state.prefs.tmdbKey,
+      existingTitles,
+      forceRefresh,
+    });
+    state.dailyPool = res.items || [];
+    state.dailyDateKey = res.dateKey || '';
+    if (state.dailyIndex >= state.dailyPool.length) state.dailyIndex = 0;
+  } catch {
+    // ignore
+  } finally {
+    state.dailyLoading = false;
+    renderDailyRecCard();
+  }
+}
+
+function renderDailyRecCard() {
+  const box = $('daily-rec-container');
+  if (!box) return;
+  const shouldHide =
+    state.activeTab !== 'library' ||
+    state.libSub === 'playlists' ||
+    Boolean(state.activePlaylist) ||
+    Boolean(state.searchQuery.trim());
+  if (shouldHide) {
+    box.classList.add('hidden');
+    return;
+  }
+
+  const list = getFilteredDailyList();
+  if (list.length === 0) {
+    if (state.dailyLoading) {
+      box.classList.remove('hidden', 'collapsed');
+      box.innerHTML = `<div class="daily-rec-head"><span class="daily-rec-kicker">✨ 今日权威佳片推荐</span><span class="daily-rec-mini-summary">正在获取今日高分推荐…</span></div>`;
+    } else {
+      box.classList.add('hidden');
+    }
+    return;
+  }
+
+  const rec = list[state.dailyIndex % list.length];
+  const owned = state.dataset.items.some(
+    (x) => (x.title || '').trim().toLowerCase() === (rec.title || '').trim().toLowerCase()
+  );
+
+  box.classList.remove('hidden');
+  box.classList.toggle('collapsed', state.dailyCollapsed);
+
+  if (state.dailyCollapsed) {
+    box.innerHTML = `
+      <div class="daily-rec-head">
+        <div class="daily-rec-title-group">
+          <span class="daily-rec-kicker">✨ 今日推荐</span>
+          <span class="daily-rec-mini-summary">《${esc(rec.title)}》★ ${esc(rec.score)} · ${CAT_LABELS[rec.category] || '影视'}</span>
+        </div>
+        <button type="button" class="daily-toggle-btn" data-daily-toggle>展开 ⌄</button>
+      </div>
+    `;
+    return;
+  }
+
+  const [c1, c2] = fallbackColorsForTitle(rec.title);
+  const genreHtml = (rec.genres || [])
+    .slice(0, 4)
+    .map((g) => `<span class="daily-genre-tag">${esc(g)}</span>`)
+    .join('');
+
+  box.innerHTML = `
+    <div class="daily-rec-head">
+      <div class="daily-rec-title-group">
+        <span class="daily-rec-kicker">✨ 今日权威佳片</span>
+      </div>
+      <div class="daily-rec-head-right">
+        <div class="daily-filter-pills">
+          <button type="button" class="daily-filter-btn ${state.dailyFilter === 'all' ? 'active' : ''}" data-daily-filter="all">全部</button>
+          <button type="button" class="daily-filter-btn ${state.dailyFilter === 'movie' ? 'active' : ''}" data-daily-filter="movie">电影</button>
+          <button type="button" class="daily-filter-btn ${state.dailyFilter === 'series' ? 'active' : ''}" data-daily-filter="series">剧集</button>
+        </div>
+        <button type="button" class="daily-toggle-btn" data-daily-toggle>收起 ⌃</button>
+      </div>
+    </div>
+    <div class="daily-rec-body">
+      <div class="daily-rec-poster">
+        ${
+          isSafeImg(rec.poster)
+            ? `<img src="${esc(rec.poster)}" alt="${esc(rec.title)}" referrerpolicy="no-referrer" data-poster-src="${esc(rec.poster)}" data-fb-title="${esc(rec.title)}" data-fb-c1="${esc(c1)}" data-fb-c2="${esc(c2)}">`
+            : `<div class="poster-fallback" style="background:linear-gradient(145deg,${esc(c1)},${esc(c2)})"><div class="poster-fallback-big">${esc((rec.title || '影')[0])}</div></div>`
+        }
+      </div>
+      <div class="daily-rec-info">
+        <div class="daily-rec-name-row">
+          <h3 class="daily-rec-name">${esc(rec.title)}</h3>
+          <span class="daily-rec-score">★ ${esc(rec.score)}</span>
+        </div>
+        <div class="daily-rec-meta">
+          <span>${CAT_LABELS[rec.category] || '影视'}${rec.year ? ` · ${esc(rec.year)}` : ''}</span>
+          ${genreHtml}
+        </div>
+        <p class="daily-rec-plot ${state.dailyPlotExpanded ? 'expanded' : ''}" data-daily-plot-toggle title="点击展开或收起情节介绍">${esc(rec.summary)}</p>
+      </div>
+    </div>
+    <div class="daily-rec-actions">
+      <span class="daily-rec-source">${esc(rec.sourceBadge || '权威高分榜')}</span>
+      <div class="daily-rec-btns">
+        <button type="button" class="daily-btn" data-daily-next>换一部</button>
+        <button type="button" class="daily-btn ${owned ? 'saved' : 'primary'}" data-daily-wish ${owned ? 'disabled' : ''}>${owned ? '✓ 已在片库' : '+ 加入想看'}</button>
+      </div>
+    </div>
+  `;
+  attachImgFallbacks(box);
+}
+
+async function addCurrentDailyRecToWish() {
+  const list = getFilteredDailyList();
+  const rec = list[state.dailyIndex % list.length];
+  if (!rec) return;
+  const exists = state.dataset.items.some(
+    (x) => (x.title || '').trim().toLowerCase() === (rec.title || '').trim().toLowerCase()
+  );
+  if (exists) {
+    showToast(`《${rec.title}》已在你的片库中`);
+    return;
+  }
+
+  showToast(`正在收藏《${rec.title}》到想看…`);
+  let finalPoster = rec.poster || '';
+  let colors = null;
+  if (finalPoster) {
+    const resolved = await resolveReliablePoster([finalPoster]);
+    if (resolved.ok && resolved.poster) {
+      finalPoster = resolved.poster;
+      colors = resolved.colors;
+    }
+  }
+
+  const item = normalizeItem({
+    title: rec.title,
+    originalTitle: rec.originalTitle || '',
+    category: rec.category || 'movie',
+    status: 'wish',
+    rating: 0,
+    poster: finalPoster,
+    posterColor: colors?.[0],
+    posterAccent: colors?.[1],
+    year: rec.year || '',
+    region: rec.region || '',
+    totalEp: rec.category === 'movie' ? 1 : Number(rec.totalEp) || 0,
+    currentEp: 0,
+    runtime: Number(rec.runtime) || (rec.category === 'movie' ? 115 : 45),
+    tags: rec.genres || [],
+    channel: rec.category === 'movie' ? 'cinema' : 'online',
+    hall: rec.category === 'movie' ? '普通厅' : '线上',
+    sourceId: rec.id || '',
+  });
+  state.dataset.items.unshift(item);
+  delete state.dataset.deletedIds[item.id];
+  await persistAndSync(`Wish from daily: ${item.title}`);
+  renderDailyRecCard();
+  showToast(`已将《${item.title}》加入「想看」`);
+}
+
 function renderPlaylistsGrid() {
   const pls = getSmartPlaylists();
   const grid = $('playlists-grid');
   grid.innerHTML = pls
     .map((pl) => {
-      const cover = pl.items.find((x) => isSafeImg(x.poster));
+      const postered = [];
+      const seenUrl = new Set();
+      for (const x of pl.items) {
+        if (isSafeImg(x.poster) && !seenUrl.has(x.poster)) {
+          seenUrl.add(x.poster);
+          postered.push(x);
+          if (postered.length >= 4) break;
+        }
+      }
       const [c1, c2] = fallbackColorsForTitle(pl.name);
-      const bg = cover
-        ? `<img src="${esc(cover.poster)}" alt="${esc(pl.name)}" loading="lazy" referrerpolicy="no-referrer" data-fb-title="${esc(pl.name)}" data-fb-c1="${esc(c1)}" data-fb-c2="${esc(c2)}">`
-        : `<div class="poster-fallback" style="background:linear-gradient(145deg,${esc(c1)},${esc(c2)})"></div>`;
-      const countText = pl.kindLabel ? `${pl.kindLabel} · ${pl.items.length} 部` : `${pl.items.length} 部`;
+      let bgHtml = '';
+      if (postered.length >= 2) {
+        const countCls = postered.length === 2 ? 'count-2' : postered.length === 3 ? 'count-3' : 'count-4';
+        bgHtml = `<div class="playlist-mosaic ${countCls}">${postered
+          .map(
+            (x) =>
+              `<div class="playlist-mosaic-cell"><img src="${esc(x.poster)}" alt="" loading="lazy" referrerpolicy="no-referrer" data-poster-src="${esc(x.poster)}" data-item-id="${esc(x.id)}" data-fb-title="${esc(x.title)}" data-fb-c1="${esc(c1)}" data-fb-c2="${esc(c2)}"></div>`
+          )
+          .join('')}</div>`;
+      } else if (postered.length === 1) {
+        const x = postered[0];
+        bgHtml = `<img src="${esc(x.poster)}" alt="${esc(pl.name)}" loading="lazy" referrerpolicy="no-referrer" data-poster-src="${esc(x.poster)}" data-item-id="${esc(x.id)}" data-fb-title="${esc(pl.name)}" data-fb-c1="${esc(c1)}" data-fb-c2="${esc(c2)}">`;
+      } else {
+        bgHtml = `<div class="poster-fallback" style="background:linear-gradient(145deg,${esc(c1)},${esc(c2)})"></div>`;
+      }
+      const badgeHtml = pl.isCustom
+        ? `<span class="playlist-kind-badge custom">自定义</span>`
+        : `<span class="playlist-kind-badge">自动片单</span>`;
       return `
         <article class="playlist-card" data-open-playlist="${esc(pl.id)}">
-          ${bg}
+          ${bgHtml}
+          ${badgeHtml}
           <div class="playlist-scrim">
             <div class="playlist-name">${esc(pl.name)}</div>
-            <div class="playlist-count">${esc(countText)}</div>
+            <div class="playlist-count">${pl.items.length} 部作品</div>
           </div>
         </article>
       `;
@@ -525,6 +735,7 @@ function renderPlaylistsGrid() {
 }
 
 function renderLibrary() {
+  renderDailyRecCard();
   const isPlaylistsHome = state.libSub === 'playlists' && !state.activePlaylist;
   $('playlists-panel').classList.toggle('hidden', !isPlaylistsHome);
   $('library-filter-bar').classList.toggle('hidden', isPlaylistsHome);
@@ -604,10 +815,9 @@ function renderLibrary() {
         const isSeriesWatching = item.category !== 'movie' && item.status === 'watching';
         const pct =
           item.totalEp > 0 ? Math.min(100, Math.round((item.currentEp / item.totalEp) * 100)) : 0;
-        const subParts = [item.year, CAT_LABELS[item.category]];
-        if (isSeriesWatching && (item.currentEp > 0 || item.totalEp > 0)) {
-          subParts.push(item.totalEp > 0 ? `${item.currentEp}/${item.totalEp}集` : `第${item.currentEp}集`);
-        }
+        const subLine = [item.year, CAT_LABELS[item.category]].filter(Boolean).join(' · ');
+        const epBadgeText =
+          item.totalEp > 0 ? `${item.currentEp} / ${item.totalEp} 集` : `第 ${item.currentEp} 集`;
         const topLeft =
           item.category === 'movie'
             ? `<span class="wall-pill">🎟️ ${esc(item.hall || '电影')}</span>`
@@ -624,9 +834,16 @@ function renderLibrary() {
             <div class="wall-scrim">
               <h3 class="wall-title">${esc(item.title)}</h3>
               <div class="wall-meta-row">
-                <span class="wall-sub">${esc(subParts.filter(Boolean).join(' · '))}</span>
-                ${isSeriesWatching ? `<button type="button" class="quick-ep-pill" data-quick-ep="${esc(item.id)}">+1</button>` : ''}
+                <span class="wall-sub">${esc(subLine)}</span>
               </div>
+              ${
+                isSeriesWatching
+                  ? `<div class="wall-watching-row">
+                      <span class="wall-ep-badge">${esc(epBadgeText)}</span>
+                      <button type="button" class="quick-ep-pill" data-quick-ep="${esc(item.id)}">+1 集</button>
+                    </div>`
+                  : ''
+              }
               ${isSeriesWatching && item.totalEp > 0 ? `<div class="wall-progress"><div class="wall-progress-fill" style="width:${pct}%"></div></div>` : ''}
             </div>
           </article>
@@ -638,23 +855,65 @@ function renderLibrary() {
   attachImgFallbacks(grid);
 }
 
-// ==================== VIEW 2: 票根 (电影专属：票夹 + 实体票) ====================
-function renderMovieTicketCardHtml(movie) {
+// ==================== VIEW 2: 票根 (电影专属：3 套票面 + 实体票) ====================
+function isSoloCompanionName(name) {
+  return /^(独自观影|独自|一个人|自己)$/.test(String(name || '').trim());
+}
+
+function formatCompanionText(companions = []) {
+  const list = (companions || []).map((c) => String(c).trim()).filter(Boolean);
+  if (list.length === 0) return '';
+  if (list.every(isSoloCompanionName)) return '独自观影';
+  const people = list.filter((c) => !isSoloCompanionName(c));
+  return people.length ? `与 ${people.join('·')}` : '独自观影';
+}
+
+function renderMovieTicketCardHtml(movie, { showQuickStyle = false } = {}) {
   const starHtml = movie.rating > 0 ? `<span class="ticket-star">★ ${fmtStar(movie.rating)}</span>` : '';
-  const venue = movie.cinema || (movie.channel === 'cinema' ? '影院' : '线上观影');
-  const stubExtra = [
-    movie.price > 0 ? fmtPrice(movie.price) : '',
-    movie.companions?.length ? `与 ${movie.companions.join('·')}` : '',
-  ]
-    .filter(Boolean)
-    .join(' · ');
+  const venue = movie.cinema || (movie.channel === 'cinema' ? '影院观影' : '线上观影');
+  const compText = formatCompanionText(movie.companions);
+  const stubExtra = [movie.price > 0 ? fmtPrice(movie.price) : '', compText].filter(Boolean).join(' · ');
   const barcode = generateBarcodeSvg(movie.ticketCode || movie.id);
+  const ticketNo = formatCinemaTicketNo(movie);
   const runtimeMeta = [
     movie.runtime > 0 ? `${movie.runtime} 分钟` : '',
     movie.tags?.slice(0, 2).join(' / '),
   ]
     .filter(Boolean)
     .join(' · ');
+  const styleCycleBtn = showQuickStyle
+    ? `<button type="button" class="ticket-style-mini-btn" data-cycle-ticket-style="${esc(movie.id)}" title="切换票面样式">换票面</button>`
+    : '';
+
+  if (movie.ticketStyle === 'vintage') {
+    return `
+      <article class="ticket-card style-vintage" data-work-id="${esc(movie.id)}">
+        <div class="ticket-vintage-inner">
+          <div class="ticket-vintage-poster">${posterImgHtml(movie)}</div>
+          <div class="ticket-frame-body">
+            <div class="ticket-row-top">
+              <span class="ticket-kicker">${esc(ticketNo)} · ${esc(movie.hall || '普通厅')}</span>
+              ${starHtml}
+            </div>
+            <h3 class="ticket-title">${esc(movie.title)}</h3>
+            ${movie.originalTitle ? `<div class="ticket-orig">${esc(movie.originalTitle)}</div>` : ''}
+            <div class="ticket-meta-chips">
+              <span class="ticket-vintage-badge">★ ADMIT ONE</span>
+              ${runtimeMeta ? `<span>· ${esc(runtimeMeta)}</span>` : ''}
+            </div>
+          </div>
+        </div>
+        <div class="ticket-tear-line"></div>
+        <div class="ticket-stub-footer">
+          <div class="ticket-stub-left">
+            <span class="ticket-venue">${esc(venue)}</span>
+            ${stubExtra ? `<span class="ticket-stub-extra">${esc(stubExtra)}</span>` : ''}
+          </div>
+          <div style="display:flex;align-items:center;gap:8px">${styleCycleBtn}${barcode}</div>
+        </div>
+      </article>
+    `;
+  }
 
   if (movie.ticketStyle === 'frame') {
     return `
@@ -664,33 +923,30 @@ function renderMovieTicketCardHtml(movie) {
           <div class="ticket-mini-poster">${posterImgHtml(movie)}</div>
           <div class="ticket-frame-body">
             <div class="ticket-row-top">
-              <span class="ticket-kicker">FRAME // ${esc(movie.ticketCode || 'MV-0001')}</span>
+              <span class="ticket-kicker">${esc(ticketNo)} · ${esc(movie.hall || '普通厅')}</span>
               ${starHtml}
             </div>
             <h3 class="ticket-title">${esc(movie.title)}</h3>
             ${movie.originalTitle ? `<div class="ticket-orig">${esc(movie.originalTitle)}</div>` : ''}
             <div class="ticket-meta-chips">
-              <span>${esc(venue)}</span>
-              ${runtimeMeta ? `<span>· ${esc(runtimeMeta)}</span>` : ''}
+              ${runtimeMeta ? `<span>${esc(runtimeMeta)}</span>` : `<span>${esc(venue)}</span>`}
             </div>
           </div>
         </div>
-        <div class="ticket-notch-l"></div>
-        <div class="ticket-notch-r"></div>
         <div class="ticket-tear-line"></div>
         <div class="ticket-stub-footer">
           <div class="ticket-stub-left">
-            <span class="ticket-venue">${esc(movie.hall || '普通厅')}</span>
+            <span class="ticket-venue">${esc(venue)}</span>
             ${stubExtra ? `<span class="ticket-stub-extra">${esc(stubExtra)}</span>` : ''}
           </div>
-          ${barcode}
+          <div style="display:flex;align-items:center;gap:8px">${styleCycleBtn}${barcode}</div>
         </div>
         <div class="ticket-sprockets" style="margin:0 14px 8px"></div>
       </article>
     `;
   }
 
-  // Default Style A: Poster-Blend Ticket (Screenshot 4 top card)
+  // Default Style A: Poster-Blend Ticket
   return `
     <article class="ticket-card style-blend" data-work-id="${esc(movie.id)}">
       <div class="ticket-blend-top">
@@ -698,26 +954,24 @@ function renderMovieTicketCardHtml(movie) {
         <div class="ticket-blend-body">
           <div>
             <div class="ticket-row-top">
-              <span class="ticket-kicker">${esc(movie.hall || '普通厅')}${movie.year ? ` · ${esc(movie.year)}` : ''}</span>
+              <span class="ticket-kicker">${esc(movie.hall || '普通厅')} · ${esc(ticketNo)}</span>
               ${starHtml}
             </div>
             <h3 class="ticket-title">${esc(movie.title)}</h3>
             ${movie.originalTitle ? `<div class="ticket-orig">${esc(movie.originalTitle)}</div>` : ''}
           </div>
           <div class="ticket-meta-chips">
-            ${runtimeMeta ? `<span>${esc(runtimeMeta)}</span>` : `<span>${esc(movie.ticketCode)}</span>`}
+            ${runtimeMeta ? `<span>${esc(runtimeMeta)}</span>` : `<span>${esc(movie.year || '')}</span>`}
           </div>
         </div>
       </div>
-      <div class="ticket-notch-l"></div>
-      <div class="ticket-notch-r"></div>
       <div class="ticket-tear-line"></div>
       <div class="ticket-stub-footer">
         <div class="ticket-stub-left">
           <span class="ticket-venue">${esc(venue)}</span>
           ${stubExtra ? `<span class="ticket-stub-extra">${esc(stubExtra)}</span>` : ''}
         </div>
-        ${barcode}
+        <div style="display:flex;align-items:center;gap:8px">${styleCycleBtn}${barcode}</div>
       </div>
     </article>
   `;
@@ -790,7 +1044,7 @@ function renderTickets() {
             ${toggleBtn}
           </div>
           <div class="${stackCls}">
-            ${visibleList.map(renderMovieTicketCardHtml).join('')}
+            ${visibleList.map((m) => renderMovieTicketCardHtml(m, { showQuickStyle: true })).join('')}
           </div>
         </section>
       `;
@@ -804,6 +1058,7 @@ function renderPhysicalTickets() {
   const list = state.dataset.physicalTickets || [];
   const grid = $('physical-tickets-grid');
   const empty = $('physical-empty');
+  $('btn-add-physical-ticket')?.classList.toggle('hidden', list.length === 0);
 
   if (list.length === 0) {
     grid.innerHTML = '';
@@ -870,7 +1125,7 @@ function renderStats() {
 
   const scoped = getScopedStatsItems();
   const hours = computeHours(scoped);
-  $('btn-stats-scope').textContent = state.statsScope;
+  $('btn-stats-scope').innerHTML = `<span>${esc(state.statsScope)}</span><span class="stats-scope-chev">⌄</span>`;
   $('stats-hero-sub').innerHTML = `累计共看 <strong>${scoped.length}</strong> 部作品，累计 <strong>${hours}</strong> 小时`;
 
   // Artistic 3-Mode Color Spectrum Wall
@@ -890,12 +1145,16 @@ function renderStats() {
         .slice(0, 6)
         .map(
           (c) => `
-          <button type="button" class="mood-tile" data-spec-work="${esc(c.repId)}" style="background:linear-gradient(145deg,${esc(c.hi)},${esc(c.hex)} 58%,${esc(c.lo)})">
+          <button type="button" class="mood-tile" data-spec-work="${esc(c.repId)}">
+            <span class="mood-orb" style="background:radial-gradient(circle,${esc(c.hi)} 0%,${esc(c.hex)} 55%,transparent 78%)"></span>
             <div class="mood-tile-top">
-              <span class="mood-name">${esc(c.name)}</span>
+              <span class="mood-name-wrap">
+                <span class="swatch-dot" style="background:${esc(c.hex)}"></span>
+                <span class="mood-name">${esc(c.name)}</span>
+              </span>
               <span class="mood-pct">${c.pct}%</span>
             </div>
-            <div class="mood-tile-sub">代表：${esc(c.repTitle)} · ${c.count} 部</div>
+            <div class="mood-tile-sub">代表：《${esc(c.repTitle)}》· ${c.count} 部</div>
           </button>
         `
         )
@@ -905,7 +1164,7 @@ function renderStats() {
       const cols = model.pillars
         .map((e) => {
           const sel = state.spectrumSelectedId === e.item.id ? ' selected' : '';
-          return `<button type="button" class="spectrum-pillar${sel}" data-spec-pick="${esc(e.item.id)}" style="background:linear-gradient(to bottom,${esc(e.primary.hi)},${esc(e.primary.hex)} 54%,${esc(e.primary.lo)} 85%,${esc(e.accent.hex)})" aria-label="${esc(e.item.title)}"></button>`;
+          return `<button type="button" class="spectrum-pillar${sel}" data-spec-pick="${esc(e.item.id)}" style="background:linear-gradient(to bottom,${esc(e.primary.hi)},${esc(e.primary.hex)} 56%,${esc(e.primary.lo)})" aria-label="${esc(e.item.title)}"></button>`;
         })
         .join('');
       stageHtml = `<div class="spectrum-stage"><div class="spectrum-barcode-stage">${cols}</div></div>`;
@@ -981,10 +1240,11 @@ function renderStats() {
   $('cnt-series').textContent = String(seriesCnt);
   $('cnt-cinema').textContent = String(cinemaVisits);
 
-  // Companions Ranking
+  // Companions Ranking (exclude solo entries)
   const counts = new Map();
   for (const x of allNonWish) {
     for (const c of x.companions || []) {
+      if (isSoloCompanionName(c)) continue;
       counts.set(c, (counts.get(c) || 0) + 1);
     }
   }
@@ -1036,26 +1296,29 @@ function renderLedger() {
   $('ledger-avg').textContent = fmtPrice(avg);
   $('ledger-count').textContent = `${entries.length} 张`;
 
-  // Hall breakdown
-  const hallTotals = new Map();
+  // Hall breakdown (normalized to % of total spend + ticket count!)
+  const hallStats = new Map();
   for (const e of entries) {
-    hallTotals.set(e.hall, (hallTotals.get(e.hall) || 0) + e.price);
+    const prev = hallStats.get(e.hall) || { sum: 0, count: 0 };
+    prev.sum += e.price;
+    prev.count += 1;
+    hallStats.set(e.hall, prev);
   }
-  const hallArr = [...hallTotals.entries()].sort((a, b) => b[1] - a[1]);
-  const maxVal = hallArr.length ? hallArr[0][1] : 1;
+  const hallArr = [...hallStats.entries()].sort((a, b) => b[1].sum - a[1].sum);
 
   $('ledger-hall-bars').innerHTML =
     hallArr.length === 0
       ? `<div class="companion-empty-text">记录电影票价后将自动统计各影厅支出</div>`
       : hallArr
-          .map(
-            ([hall, sum]) => `
+          .map(([hall, info]) => {
+            const pct = total > 0 ? Math.max(1, Math.round((info.sum / total) * 100)) : 0;
+            return `
           <div class="hall-bar-row">
-            <div class="hall-bar-top"><span>${esc(hall)}</span><strong>${fmtPrice(sum)}</strong></div>
-            <div class="hall-bar-track"><div class="hall-bar-fill" style="width:${Math.max(8, Math.round((sum / maxVal) * 100))}%"></div></div>
+            <div class="hall-bar-top"><span>${esc(hall)} · ${info.count}张 (${pct}%)</span><strong>${fmtPrice(info.sum)}</strong></div>
+            <div class="hall-bar-track"><div class="hall-bar-fill" style="width:${Math.max(6, pct)}%"></div></div>
           </div>
-        `
-          )
+        `;
+          })
           .join('');
 
   $('ledger-items-list').innerHTML =
@@ -1175,8 +1438,12 @@ function renderDetailModal(item) {
   $('detail-movie-ticket-block').classList.toggle('hidden', !isMovie);
   if (isMovie) {
     const preview = $('detail-ticket-preview');
-    preview.innerHTML = renderMovieTicketCardHtml(item);
+    preview.innerHTML = renderMovieTicketCardHtml(item, { showQuickStyle: false });
     attachImgFallbacks(preview);
+    const activeStyle = item.ticketStyle || 'blend';
+    $('detail-ticket-style-seg')
+      ?.querySelectorAll('[data-pick-tstyle]')
+      .forEach((b) => b.classList.toggle('active', b.dataset.pickTstyle === activeStyle));
   }
 
   $('seg-watching-btn').classList.toggle('hidden', isMovie);
@@ -1188,15 +1455,18 @@ function renderDetailModal(item) {
   $('detail-ep-text').textContent =
     item.totalEp > 0 ? `${item.currentEp} / ${item.totalEp} 集` : `第 ${item.currentEp} 集`;
 
+  const compText = formatCompanionText(item.companions);
   const movieMetaParts = [
     item.channel === 'cinema' ? '线下影院' : '线上观影',
     item.hall,
     item.cinema,
     item.price > 0 ? fmtPrice(item.price) : '',
-    item.companions?.length ? `与 ${item.companions.join('·')}` : '',
+    compText,
   ].filter(Boolean);
   $('detail-movie-meta-row').classList.toggle('hidden', !isMovie || movieMetaParts.length === 0);
-  $('detail-movie-meta-val').textContent = movieMetaParts.join(' · ');
+  $('detail-movie-meta-val').innerHTML = movieMetaParts
+    .map((p) => `<span class="nowrap-chip">${esc(p)}</span>`)
+    .join(' · ');
 
   // 5-Star Rating
   $('detail-rating-val').textContent = item.rating > 0 ? `★ ${fmtStar(item.rating)} / 5.0` : '未评分';
@@ -1933,8 +2203,55 @@ function bindEvents() {
     showToast('已删除片单');
   });
 
+  // Daily Authoritative Recommendation interactions
+  $('daily-rec-container').addEventListener('click', (e) => {
+    if (e.target.closest('[data-daily-toggle]')) {
+      state.dailyCollapsed = !state.dailyCollapsed;
+      renderDailyRecCard();
+      return;
+    }
+    const fBtn = e.target.closest('[data-daily-filter]');
+    if (fBtn) {
+      state.dailyFilter = fBtn.dataset.dailyFilter;
+      state.dailyIndex = 0;
+      state.dailyPlotExpanded = false;
+      renderDailyRecCard();
+      return;
+    }
+    if (e.target.closest('[data-daily-plot-toggle]')) {
+      state.dailyPlotExpanded = !state.dailyPlotExpanded;
+      renderDailyRecCard();
+      return;
+    }
+    if (e.target.closest('[data-daily-next]')) {
+      const list = getFilteredDailyList();
+      if (list.length > 0) {
+        state.dailyIndex = (state.dailyIndex + 1) % list.length;
+        state.dailyPlotExpanded = false;
+        renderDailyRecCard();
+      }
+      return;
+    }
+    if (e.target.closest('[data-daily-wish]')) {
+      addCurrentDailyRecToWish();
+    }
+  });
+
   // Ticket Wallet & Physical Tickets
-  $('ticket-groups-container').addEventListener('click', (e) => {
+  $('ticket-groups-container').addEventListener('click', async (e) => {
+    const styleBtn = e.target.closest('[data-cycle-ticket-style]');
+    if (styleBtn) {
+      e.stopPropagation();
+      const item = state.dataset.items.find((x) => x.id === styleBtn.dataset.cycleTicketStyle);
+      if (!item) return;
+      const order = ['blend', 'frame', 'vintage'];
+      const labels = { blend: '海报融合票根', frame: '胶片画框票根', vintage: '复古奶油纸质票' };
+      item.ticketStyle = order[(order.indexOf(item.ticketStyle || 'blend') + 1) % order.length];
+      item.updatedAt = new Date().toISOString();
+      await persistAndSync(`Ticket style: ${item.title}`);
+      showToast(`已切换为「${labels[item.ticketStyle]}」`);
+      return;
+    }
     const toggle = e.target.closest('[data-toggle-ticket-group]');
     if (toggle) {
       const key = toggle.dataset.toggleTicketGroup;
@@ -1963,7 +2280,7 @@ function bindEvents() {
 
   // Stats actions
   $('btn-stats-scope').addEventListener('click', () => {
-    const scopes = ['ALL', '电影', '剧集'];
+    const scopes = ['全部', '电影', '剧集'];
     state.statsScope = scopes[(scopes.indexOf(state.statsScope) + 1) % scopes.length];
     renderStats();
   });
@@ -2022,13 +2339,25 @@ function bindEvents() {
     if (state.selectedWorkId) deleteWorkById(state.selectedWorkId);
   });
 
-  $('btn-toggle-ticket-style').addEventListener('click', async () => {
+  $('detail-ticket-style-seg')?.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-pick-tstyle]');
+    if (!b) return;
     const item = state.dataset.items.find((x) => x.id === state.selectedWorkId);
     if (!item || item.category !== 'movie') return;
-    item.ticketStyle = item.ticketStyle === 'blend' ? 'frame' : 'blend';
+    const nextStyle = b.dataset.pickTstyle;
+    if (item.ticketStyle === nextStyle) return;
+    item.ticketStyle = nextStyle;
     item.updatedAt = new Date().toISOString();
-    await persistAndSync(`Ticket style: ${item.title}`);
-    showToast(item.ticketStyle === 'blend' ? '已切换为海报融合票根' : '已切换为胶片画框票根');
+    // Local partial update ONLY -> zero hero poster flicker!
+    const preview = $('detail-ticket-preview');
+    preview.innerHTML = renderMovieTicketCardHtml(item, { showQuickStyle: false });
+    attachImgFallbacks(preview);
+    $('detail-ticket-style-seg')
+      .querySelectorAll('[data-pick-tstyle]')
+      .forEach((btn) => btn.classList.toggle('active', btn.dataset.pickTstyle === nextStyle));
+    await persistAndSync(`Ticket style: ${item.title}`, { skipDetailRerender: true });
+    const labels = { blend: '海报融合票根', frame: '胶片画框票根', vintage: '复古奶油纸质票' };
+    showToast(`已切换为「${labels[nextStyle]}」`);
   });
 
   $('btn-save-ticket-png').addEventListener('click', async () => {
@@ -2411,6 +2740,7 @@ async function init() {
   }
 
   switchTab('library');
+  loadDailyRecommendations();
 
   if (isGitHubConfigured(state.ghConfig) && state.ghConfig.autoSync && navigator.onLine) {
     triggerSync('Pull on launch', { silent: true });

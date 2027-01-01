@@ -14,6 +14,7 @@ const files = [
   'storage.js',
   'sync.js',
   'search.js',
+  'daily.js',
   'canvas.js',
   'manifest.webmanifest',
   'sw.js',

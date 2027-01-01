@@ -13,6 +13,7 @@ const copyMap = [
   ['share/app.js', 'app.js'],
   ['share/storage.js', 'storage.js'],
   ['share/search.js', 'search.js'],
+  ['share/daily.js', 'daily.js'],
   ['share/manifest.webmanifest', 'manifest.webmanifest'],
   ['share/sw.js', 'sw.js'],
   ['styles.css', 'styles.css'],
@@ -39,7 +40,7 @@ const forbidden = [
   /sync\.js/i,
 ];
 
-const textFiles = ['index.html', 'app.js', 'storage.js', 'search.js', 'canvas.js', 'styles.css', 'manifest.webmanifest', 'sw.js'];
+const textFiles = ['index.html', 'app.js', 'storage.js', 'search.js', 'daily.js', 'canvas.js', 'styles.css', 'manifest.webmanifest', 'sw.js'];
 const violations = [];
 for (const rel of textFiles) {
   const content = fs.readFileSync(path.join(outDir, rel), 'utf8');

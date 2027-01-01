@@ -74,17 +74,17 @@ jobs:
             drama-vault-android.apk
             drama-vault-share.apk
 
-      - name: Publish Signed v3.1.1 APKs to GitHub Releases
+      - name: Publish Signed v3.2.0 APKs to GitHub Releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -e
-          TAG="v3.1.1"
+          TAG="v3.2.0"
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" \
               --target "${GITHUB_SHA}" \
-              --title "剧影匣 Android v3.1.1（全新深蓝电影票根图标 · 同签名直接覆盖升级）" \
-              --notes "外观更新 v3.1.1（与 v3.0.x / v3.1.0 同固定签名，可直接覆盖安装不丢本机数据）：\n- 更换全新深蓝底＋奶油黄五角星电影票根桌面图标（全分辨率无白边适配圆角方形/圆形桌面）；\n- 完整保留 v3.1.0 的 720×1080 高清海报、换高清海报多图选择器、跨源去重融合与 TMDB 超清中文库。"
+              --title "剧影匣 Android v3.2.0（全站精修 · 复古奶油票根 · 今日权威佳片推荐）" \
+              --notes "体验全面跃升 v3.2.0（与 v3.0.x / v3.1.x 同固定签名，直接覆盖安装不丢本机数据）：\n- 新增「✨ 今日权威佳片推荐」卡片：每天从 TMDB/Bangumi/影史高分榜为你推荐 1 部电影或剧集，带权威评分、类型题材与中文情节介绍，自动避开片库已看作品，支持一键加入想看与换一部；\n- 新增第 3 套「复古奶油纸质票根」样式（深蓝＋奶油黄呼应新图标），同步支持高清票根长图导出；\n- 电影票根升级真正透明镂空半圆撕口、影院编号 NO. 2026·01、局部无闪烁三样式切换；\n- 片单升级 2×2 四宫格海报拼贴封面、在看剧集新增防截断进度条与大尺寸「+1 集」按钮；\n- 统计光谱墙星云柔光色球化、账本按总消费真实占比显示、设置页 Apple 风格液态开关与全站隐藏滚动条优化。"
           fi
           for apk in drama-vault-share.apk drama-vault-android.apk; do
             for attempt in 1 2 3; do

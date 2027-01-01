@@ -401,14 +401,13 @@ export async function exportSpectrumWallPng(items, scopeLabel = 'ALL', mode = 'f
       const x = boxX + idx * colW;
       const g = ctx.createLinearGradient(x, boxY, x, boxY + boxH);
       g.addColorStop(0, entry.primary.hi);
-      g.addColorStop(0.55, entry.primary.hex);
-      g.addColorStop(0.84, entry.primary.lo);
-      g.addColorStop(1, entry.accent.hex);
+      g.addColorStop(0.56, entry.primary.hex);
+      g.addColorStop(1, entry.primary.lo);
       ctx.fillStyle = g;
       ctx.fillRect(x, boxY, Math.ceil(colW) + 1, boxH);
     });
   } else {
-    // Fluid cinema spectrum ribbon (smooth continuous gradient)
+    // Fluid cinema spectrum ribbon (smooth seamless continuous gradient)
     const grad = ctx.createLinearGradient(boxX, 0, boxX + boxW, 0);
     const list = model.pillars;
     list.forEach((entry, idx) => {
@@ -425,13 +424,6 @@ export async function exportSpectrumWallPng(items, scopeLabel = 'ALL', mode = 'f
     vSheen.addColorStop(1, 'rgba(12,8,20,0.42)');
     ctx.fillStyle = vSheen;
     ctx.fillRect(boxX, boxY, boxW, boxH);
-
-    // Subtle vertical light seams
-    const colW = boxW / list.length;
-    for (let i = 1; i < list.length; i++) {
-      ctx.fillStyle = 'rgba(255,255,255,0.06)';
-      ctx.fillRect(boxX + i * colW, boxY, 1.5, boxH);
-    }
   }
   ctx.restore();
 
@@ -503,6 +495,11 @@ function loadImageForCanvas(src) {
   });
 }
 
+export function formatCinemaTicketNo(movie) {
+  const digits = String(movie.ticketCode || movie.id || '0001').replace(/\D+/g, '').slice(-4).padStart(4, '0');
+  return movie.year ? `NO. ${movie.year} · ${digits.slice(-2)}` : `NO. ${digits}`;
+}
+
 export async function exportMovieTicketPng(movie) {
   const W = 1080;
   const H = 640;
@@ -511,10 +508,13 @@ export async function exportMovieTicketPng(movie) {
   canvas.height = H;
   const ctx = canvas.getContext('2d');
 
-  const [c1, c2] = [
-    movie.posterColor || fallbackColorsForTitle(movie.title)[0],
-    movie.posterAccent || fallbackColorsForTitle(movie.title)[1],
-  ];
+  const isVintage = movie.ticketStyle === 'vintage';
+  const [c1, c2] = isVintage
+    ? ['#141d58', '#1e2c7a']
+    : [
+        movie.posterColor || fallbackColorsForTitle(movie.title)[0],
+        movie.posterAccent || fallbackColorsForTitle(movie.title)[1],
+      ];
 
   const bg = ctx.createLinearGradient(0, 0, W, H);
   bg.addColorStop(0, c1);
@@ -523,6 +523,147 @@ export async function exportMovieTicketPng(movie) {
   ctx.fillRect(0, 0, W, H);
 
   const cx = 56, cy = 56, cw = W - 112, ch = H - 112;
+  const ticketNo = formatCinemaTicketNo(movie);
+  const venue = movie.cinema || (movie.channel === 'cinema' ? '影院观影' : '线上观影');
+  const img = await loadImageForCanvas(movie.poster);
+
+  if (isVintage) {
+    // Collector-grade Deep Navy + Warm Butter-Cream Vintage Paper Cinema Ticket
+    ctx.save();
+    roundRectPath(ctx, cx, cy, cw, ch, 30);
+    ctx.clip();
+
+    const paper = ctx.createLinearGradient(cx, cy, cx + cw, cy + ch);
+    paper.addColorStop(0, '#fff4dc');
+    paper.addColorStop(0.55, '#fde4b4');
+    paper.addColorStop(1, '#f4d397');
+    ctx.fillStyle = paper;
+    ctx.fillRect(cx, cy, cw, ch);
+
+    // Classic deep-navy dashed inner ticket border
+    ctx.strokeStyle = 'rgba(20, 29, 88, 0.55)';
+    ctx.lineWidth = 3;
+    ctx.setLineDash([12, 8]);
+    roundRectPath(ctx, cx + 20, cy + 20, cw - 40, ch - 40, 18);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Framed poster on the left
+    const px = cx + 48, py = cy + 48, pw = 224, ph = 326;
+    ctx.save();
+    roundRectPath(ctx, px, py, pw, ph, 14);
+    ctx.clip();
+    if (img) {
+      try {
+        const scale = Math.max(pw / img.width, ph / img.height);
+        ctx.drawImage(img, px + (pw - img.width * scale) / 2, py + (ph - img.height * scale) / 2, img.width * scale, img.height * scale);
+      } catch {
+        ctx.fillStyle = '#141d58';
+        ctx.fillRect(px, py, pw, ph);
+      }
+    } else {
+      ctx.fillStyle = '#141d58';
+      ctx.fillRect(px, py, pw, ph);
+    }
+    ctx.restore();
+    ctx.strokeStyle = '#141d58';
+    ctx.lineWidth = 4;
+    roundRectPath(ctx, px, py, pw, ph, 14);
+    ctx.stroke();
+
+    const tx = px + pw + 36;
+    ctx.fillStyle = '#141d58';
+    ctx.font = '800 22px "PingFang SC", "Microsoft YaHei", sans-serif';
+    ctx.fillText(`ADMIT ONE  ·  ${ticketNo}  ·  ${movie.hall || '普通厅'}`, tx, cy + 88);
+
+    if (movie.rating > 0) {
+      ctx.fillStyle = '#c97e12';
+      ctx.font = '800 32px "PingFang SC", "Microsoft YaHei", sans-serif';
+      ctx.textAlign = 'right';
+      ctx.fillText(`★ ${Number(movie.rating).toFixed(1)}`, cx + cw - 46, cy + 92);
+      ctx.textAlign = 'left';
+    }
+
+    ctx.fillStyle = '#141d58';
+    ctx.font = '900 46px "PingFang SC", "Microsoft YaHei", sans-serif';
+    ctx.fillText((movie.title || '').slice(0, 15), tx, cy + 162);
+
+    if (movie.originalTitle) {
+      ctx.fillStyle = 'rgba(20, 29, 88, 0.72)';
+      ctx.font = '600 23px "PingFang SC", "Microsoft YaHei", sans-serif';
+      ctx.fillText(movie.originalTitle.slice(0, 28), tx, cy + 206);
+    }
+
+    const metaLine = [
+      movie.year ? `${movie.year}年` : '',
+      movie.runtime ? `${movie.runtime} 分钟` : '',
+      movie.tags?.slice(0, 3).join(' / '),
+    ]
+      .filter(Boolean)
+      .join('  ·  ');
+    ctx.fillStyle = 'rgba(20, 29, 88, 0.8)';
+    ctx.font = '600 22px "PingFang SC", "Microsoft YaHei", sans-serif';
+    ctx.fillText(metaLine, tx, cy + 272);
+
+    // Vintage golden star emblem
+    ctx.fillStyle = '#dca026';
+    ctx.font = '700 44px sans-serif';
+    ctx.fillText('★', tx, cy + 344);
+    ctx.fillStyle = 'rgba(20, 29, 88, 0.72)';
+    ctx.font = '700 20px "PingFang SC", "Microsoft YaHei", sans-serif';
+    ctx.fillText('DRAMA VAULT CINEMA PASS', tx + 52, cy + 336);
+
+    // Dashed tear line
+    const tearY = cy + ch - 132;
+    ctx.strokeStyle = 'rgba(20, 29, 88, 0.45)';
+    ctx.lineWidth = 2.5;
+    ctx.setLineDash([10, 8]);
+    ctx.beginPath();
+    ctx.moveTo(cx + 32, tearY);
+    ctx.lineTo(cx + cw - 32, tearY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.fillStyle = '#141d58';
+    ctx.font = '800 28px "PingFang SC", "Microsoft YaHei", sans-serif';
+    ctx.fillText(venue, cx + 48, tearY + 68);
+    if (movie.price > 0) {
+      ctx.fillStyle = 'rgba(20, 29, 88, 0.78)';
+      ctx.font = '700 22px "PingFang SC", "Microsoft YaHei", sans-serif';
+      ctx.fillText(`¥${movie.price}`, cx + 48, tearY + 102);
+    }
+
+    let h = hashString(movie.ticketCode || movie.id);
+    let bx = cx + cw - 240;
+    const by = tearY + 34;
+    ctx.fillStyle = '#141d58';
+    for (let i = 0; i < 36 && bx < cx + cw - 44; i++) {
+      h = Math.imul(h ^ (i * 2654435761), 1597334677) >>> 0;
+      const bw = (h % 4) + 2;
+      const gw = ((h >>> 3) % 3) + 2;
+      ctx.fillRect(bx, by, bw, 62);
+      bx += bw + gw;
+    }
+    ctx.restore();
+
+    const notchY = cy + ch - 132;
+    ctx.fillStyle = c1;
+    ctx.beginPath();
+    ctx.arc(cx, notchY, 22, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = c2;
+    ctx.beginPath();
+    ctx.arc(cx + cw, notchY, 22, 0, Math.PI * 2);
+    ctx.fill();
+
+    const safeName = (movie.title || 'ticket').replace(/[^\w\u4e00-\u9fa5-]+/g, '_');
+    return exportNativeOrWebFile({
+      filename: `ticket-vintage-${safeName}.png`,
+      pngDataUrl: canvas.toDataURL('image/png'),
+      title: `复古电影票根 · ${movie.title}`,
+    });
+  }
+
   ctx.save();
   roundRectPath(ctx, cx, cy, cw, ch, 34);
   ctx.clip();
@@ -530,7 +671,6 @@ export async function exportMovieTicketPng(movie) {
   ctx.fillStyle = 'rgba(20, 22, 30, 0.56)';
   ctx.fillRect(cx, cy, cw, ch);
 
-  const img = await loadImageForCanvas(movie.poster);
   const posterW = 340;
   if (img) {
     try {
@@ -557,7 +697,7 @@ export async function exportMovieTicketPng(movie) {
   const tx = cx + posterW + 34;
   ctx.fillStyle = 'rgba(255,255,255,0.78)';
   ctx.font = '600 24px "PingFang SC", "Microsoft YaHei", sans-serif';
-  ctx.fillText(`${movie.hall || '普通厅'}  ·  ${movie.ticketCode || 'MV-0001'}`, tx, cy + 72);
+  ctx.fillText(`${movie.hall || '普通厅'}  ·  ${ticketNo}`, tx, cy + 72);
 
   if (movie.rating > 0) {
     ctx.fillStyle = '#ffd166';
@@ -600,7 +740,6 @@ export async function exportMovieTicketPng(movie) {
 
   ctx.fillStyle = '#ffffff';
   ctx.font = '700 28px "PingFang SC", "Microsoft YaHei", sans-serif';
-  const venue = movie.cinema || (movie.channel === 'cinema' ? '影院观影' : '线上观影');
   ctx.fillText(venue, tx, tearY + 74);
 
   if (movie.price > 0) {

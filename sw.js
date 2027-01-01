@@ -1,4 +1,4 @@
-const CACHE_NAME = 'drama-vault-v10';
+const CACHE_NAME = 'drama-vault-v11';
 const APP_SHELL = [
   './',
   './index.html',
@@ -7,6 +7,7 @@ const APP_SHELL = [
   './storage.js',
   './sync.js',
   './search.js',
+  './daily.js',
   './canvas.js',
   './manifest.webmanifest',
   './icons/icon-192.png',

@@ -8,7 +8,7 @@
 // 6. Douban suggest (polite cooldown + 7-day local cache when unthrottled)
 // 7. TVMaze (international English TV fallback, never cuts off Chinese sources)
 
-import { compressDataUrlImage } from './storage.js?v=310';
+import { compressDataUrlImage } from './storage.js?v=320';
 
 const BGM_API = 'https://api.bgm.tv';
 const TMDB_API = 'https://api.themoviedb.org/3';

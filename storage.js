@@ -127,7 +127,7 @@ export function normalizeItem(raw = {}) {
   const validCategories = ['movie', 'tv', 'anime', 'cartoon'];
   const validStatuses = ['watching', 'watched', 'wish'];
   const validChannels = ['cinema', 'online'];
-  const validTicketStyles = ['blend', 'frame'];
+  const validTicketStyles = ['blend', 'frame', 'vintage'];
 
   const category = validCategories.includes(raw.category) ? raw.category : 'movie';
   let status = validStatuses.includes(raw.status) ? raw.status : category === 'movie' ? 'watched' : 'watching';

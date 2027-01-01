@@ -4,7 +4,7 @@
 // - Seamless zero-loss migration from legacy monolithic shows.json (e.g., 14.5MB inline Base64)
 // - Strict timeouts on every request so sync NEVER hangs indefinitely on "同步中"
 
-import { createEmptyDataset, normalizeDataset } from './storage.js?v=310';
+import { createEmptyDataset, normalizeDataset } from './storage.js?v=320';
 
 const DATA_FILE_PATH = 'shows.json';
 const POSTER_REF_PREFIX = 'poster:';
